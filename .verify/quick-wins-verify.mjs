@@ -606,7 +606,8 @@ try {
       __verify.renderResponse();
       document.querySelector('#res-tabs [data-tab="preview"]').click();
       const expected = ordinaryHtml ? frame.srcdoc === body : frame.srcdoc.includes('Cloudflare returned a browser verification page.');
-      return expected && frame.getAttribute('sandbox') === '' && document.querySelector('#raw').textContent === body;
+      return expected && frame.getAttribute('sandbox') === '' && tab.response.body === body
+        && document.querySelector('#raw').textContent === '';
     });
   })()`);
   await check('truncated saves carry a truncation warning', async () => {

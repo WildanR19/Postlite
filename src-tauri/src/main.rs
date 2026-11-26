@@ -505,7 +505,7 @@ async fn run_request(request: RequestPayload, ctx: &Ctx) -> ResponsePayload {
     }
 
     let started = Instant::now();
-    let response = match builder.send().await {
+    let mut response = match builder.send().await {
         Ok(r) => r,
         Err(e) => return with_error(empty, e.to_string()),
     };
@@ -520,14 +520,25 @@ async fn run_request(request: RequestPayload, ctx: &Ctx) -> ResponsePayload {
         })
         .collect();
 
-    let bytes = match response.bytes().await {
-        Ok(b) => b,
-        Err(e) => return with_error(empty, format!("failed reading body: {e}")),
-    };
+    let mut bytes = Vec::with_capacity(max_body_bytes.min(64 * 1024));
+    let mut size_bytes = 0usize;
+    loop {
+        match response.chunk().await {
+            Ok(Some(chunk)) => {
+                size_bytes = size_bytes.saturating_add(chunk.len());
+                let remaining = max_body_bytes.saturating_sub(bytes.len());
+                if remaining > 0 {
+                    let take = remaining.min(chunk.len());
+                    bytes.extend_from_slice(&chunk[..take]);
+                }
+            }
+            Ok(None) => break,
+            Err(e) => return with_error(empty, format!("failed reading body: {e}")),
+        }
+    }
 
-    let size_bytes = bytes.len();
     let truncated = size_bytes > max_body_bytes;
-    let slice = &bytes[..size_bytes.min(max_body_bytes)];
+    let slice = bytes.as_slice();
     let body = String::from_utf8_lossy(slice).to_string();
     // Text bodies are exact in `body` (lossy of valid UTF-8 is identity); only
     // binary content needs the base64 escape hatch for byte-faithful saves.
@@ -1501,6 +1512,39 @@ mod tests {
         (url, handle)
     }
 
+    fn serve_chunked(chunks: Vec<Vec<u8>>) -> (String, thread::JoinHandle<String>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        let handle = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            stream
+                .set_write_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut received = Vec::new();
+            let mut buffer = [0; 1024];
+            while !received.windows(4).any(|bytes| bytes == b"\r\n\r\n") {
+                let count = stream.read(&mut buffer).unwrap();
+                assert_ne!(count, 0, "connection closed before request headers");
+                received.extend_from_slice(&buffer[..count]);
+            }
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n")
+                .unwrap();
+            for chunk in chunks {
+                write!(stream, "{:x}\r\n", chunk.len()).unwrap();
+                stream.write_all(&chunk).unwrap();
+                stream.write_all(b"\r\n").unwrap();
+                stream.flush().unwrap();
+            }
+            stream.write_all(b"0\r\n\r\n").unwrap();
+            String::from_utf8(received).unwrap()
+        });
+        (url, handle)
+    }
+
     #[test]
     fn b64_roundtrip_covers_edge_lengths() {
         // Deterministic xorshift bytes over every length 0..=16 covers the
@@ -1653,6 +1697,21 @@ mod tests {
             assert_eq!(response.truncated, size > cap);
             server.join().unwrap();
         }
+    }
+
+    #[tokio::test]
+    async fn response_cap_handles_chunked_binary_overflow() {
+        let expected = vec![0xff; 1024];
+        let (url, server) = serve_chunked(vec![vec![0xff; 512], vec![0xff; 512], vec![0x00]]);
+        let mut payload = request();
+        payload.url = url;
+        payload.settings = Some(serde_json::from_value(json!({"max_response_size_kb": 1})).unwrap());
+        let response = run_request(payload, &Ctx::no_jar()).await;
+        server.join().unwrap();
+        assert!(response.error.is_none(), "{:?}", response.error);
+        assert_eq!(response.size_bytes, 1025);
+        assert!(response.truncated);
+        assert_eq!(b64_decode(response.body_b64.as_deref().unwrap()).unwrap(), expected);
     }
 
     #[tokio::test]

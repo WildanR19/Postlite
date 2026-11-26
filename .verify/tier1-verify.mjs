@@ -157,9 +157,11 @@ try {
   await click('#app-settings-close');
   await evaluate(`(async()=>{__verify.state.tabs[0].req.method='GET'; __verify.render(); await __verify.send();})()`);
   await check('real native HTTP success', `__verify.state.tabs[0].response.status===200`);
+  await click('#res-tabs [data-tab="pretty"]');
   await check('indent and syntax toggle affect JSON rendering', `document.querySelector('#pretty').classList.contains('jt-host') && document.querySelector('#pretty').style.getPropertyValue('--jt-indent')==='32px' && !document.querySelector('#pretty .j-key')`);
   await click('#open-app-settings');
   await set('request.decodeResponse',false);
+  await click('#res-tabs [data-tab="pretty"]');
   await check('decode off skips JSON formatting', `document.querySelector('#pretty').textContent===__verify.state.tabs[0].response.body`);
   await set('request.decodeResponse',true);
   await set('response.jsonIndent','tab');
@@ -168,6 +170,7 @@ try {
   await set('response.showHeaders',true);
   await set('response.showTime',true);
   await set('response.showSize',true);
+  await click('#res-tabs [data-tab="pretty"]');
   await check('tab indent and syntax highlighting', `document.querySelector('#pretty').style.getPropertyValue('--jt-indent')==='18px' && !!document.querySelector('#pretty .j-key')`);
   await click('#app-settings-close');
   await click('#res-tabs [data-tab="res-headers"]');
