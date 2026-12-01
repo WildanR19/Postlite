@@ -33,10 +33,10 @@ use std::collections::{HashMap, HashSet};
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
 use gpui::{
-    AnyWindowHandle, App, AppContext, ClickEvent, Context, Div, ElementId, Entity, FontWeight,
-    InteractiveElement, IntoElement, ParentElement, Render, Rgba, SharedString, Stateful,
-    StatefulInteractiveElement, Styled, Subscription, Task, Window, div, prelude::FluentBuilder,
-    px,
+    AnyWindowHandle, App, AppContext, Bounds, ClickEvent, Context, Div, ElementId, Entity,
+    FontWeight, InteractiveElement, IntoElement, ParentElement, Render, Rgba, SharedString,
+    Stateful, StatefulInteractiveElement, Styled, Subscription, Task, Window, canvas, div,
+    prelude::FluentBuilder, px,
 };
 use gpui_component::{
     Disableable, Sizable,
@@ -96,6 +96,7 @@ pub(super) struct Workbench {
     find_open: bool,
     find_query: Entity<InputState>,
     find_at: Option<usize>,
+    url_bounds: Bounds<gpui::Pixels>,
     body: Option<Entity<InputState>>,
     json: Option<json_tree::JsonTree>,
     tree_menu: Option<tree_menu::TreeMenu>,
@@ -163,7 +164,14 @@ impl Workbench {
         });
         let enter = cx.subscribe_in(&url, window, |this, _, event, window, cx| match event {
             InputEvent::PressEnter { .. } => this.send(window, cx),
-            InputEvent::Change if this.sync_url(cx) => this.changed(cx),
+            InputEvent::Change => {
+                if this.sync_url(cx) {
+                    this.changed(cx);
+                }
+                // The `{{` suggestion list is derived from the text and the caret, so
+                // it needs a repaint even when the URL itself did not change.
+                cx.notify();
+            }
             InputEvent::Blur => {
                 if this.sync_url(cx) {
                     this.changed(cx);
@@ -215,6 +223,7 @@ impl Workbench {
             find_query,
             find_open: false,
             find_at: None,
+            url_bounds: Bounds::default(),
             filter: String::new(),
             body: None,
             json: None,
@@ -1379,7 +1388,7 @@ impl Workbench {
         appearance.command + appearance.command_pad * 2. + 1.
     }
 
-    fn address(&self, can_split: bool, cx: &mut Context<Self>) -> Div {
+    fn address(&self, can_split: bool, window: &Window, cx: &mut Context<Self>) -> Div {
         let p = &self.palette;
         let request_method = self.active_request().map(method).unwrap_or("GET");
         let view = cx.entity().downgrade();
@@ -1432,6 +1441,19 @@ impl Workbench {
                 .border_color(p.line)
                 .bg(p.input)
                 .child(
+                    canvas(
+                        {
+                            let view = cx.entity().downgrade();
+                            move |bounds, _, cx| {
+                                let _ = view.update(cx, |this, _| this.url_bounds = bounds);
+                            }
+                        },
+                        |_, _, _, _| {},
+                    )
+                    .absolute()
+                    .size_full(),
+                )
+                .child(
                     div()
                         .h_full()
                         .flex_none()
@@ -1449,6 +1471,7 @@ impl Workbench {
                 )
                 .children(self.variable_peek(cx)),
         )
+        .children(self.variable_completion(window, cx))
         .child(
             self.request_action(
                 "send",
@@ -1824,7 +1847,7 @@ impl Render for Workbench {
                 } else {
                     (panes.flex_col(), response.flex_none().h(size).w_full())
                 };
-                main = main.child(self.address(can_split, cx)).child(
+                main = main.child(self.address(can_split, window, cx)).child(
                     panes
                         .child(request.flex_1().min_h_0().min_w_0())
                         .child(divider)
