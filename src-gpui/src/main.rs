@@ -5,6 +5,7 @@ mod backup;
 mod curl;
 mod find;
 mod history;
+mod hoppscotch;
 mod http;
 mod import_util;
 mod insomnia;
