@@ -14,27 +14,54 @@ pub fn matches(haystack: &str, query: &str) -> Vec<Match> {
     if query.is_empty() {
         return Vec::new();
     }
-    let bytes = haystack.as_bytes();
-    let query = query.as_bytes();
+    let wanted = query.chars().count();
     let mut found = Vec::new();
-    let mut start = 0;
-    while start + query.len() <= bytes.len() {
-        // Both ends have to sit on a char boundary, or a match would slice a
-        // character in half and the caller could not highlight it.
-        if haystack.is_char_boundary(start)
-            && haystack.is_char_boundary(start + query.len())
-            && bytes[start..start + query.len()].eq_ignore_ascii_case(query)
-        {
-            found.push(Match {
-                start,
-                end: start + query.len(),
-            });
-            start += query.len();
-        } else {
-            start += 1;
+    let mut cursor = haystack.char_indices();
+    while let Some((start, _)) = cursor.next() {
+        // `cursor` now points at the second character. Counting `wanted - 1`
+        // more from there lands on the first character past the candidate,
+        // which is its end byte offset. Cloned iterators are cheap: response
+        // bodies can be 512 KiB and this runs on every keystroke.
+        let end = cursor
+            .clone()
+            .nth(wanted - 1)
+            .map_or(haystack.len(), |(at, _)| at);
+        if eq_ignore_case(&haystack[start..end], query) {
+            found.push(Match { start, end });
+            // Non-overlapping: skip the rest of the match.
+            for _ in 0..wanted - 1 {
+                cursor.next();
+            }
         }
     }
     found
+}
+
+/// Case-insensitive equality that folds non-ASCII too, so `ä` finds `Ä`. The
+/// comparison is char-by-char so both sides keep their length and the caller's
+/// byte offsets stay exact.
+fn eq_ignore_case(left: &str, right: &str) -> bool {
+    let mut left = left.chars();
+    let mut right = right.chars();
+    loop {
+        match (left.next(), right.next()) {
+            (None, None) => return true,
+            (Some(a), Some(b)) => {
+                if a == b {
+                    continue;
+                }
+                let mut folded_left = a.to_lowercase();
+                let mut folded_right = b.to_lowercase();
+                if folded_left.next() != folded_right.next()
+                    || folded_left.next().is_some()
+                    || folded_right.next().is_some()
+                {
+                    return false;
+                }
+            }
+            _ => return false,
+        }
+    }
 }
 
 /// The next active match, wrapping at both ends. `None` when there is nothing
@@ -61,7 +88,9 @@ pub fn label(active: Option<usize>, count: usize, query: &str) -> String {
     if count == 0 {
         return "No matches".to_owned();
     }
-    format!("{} of {}", active.map_or(1, |index| index + 1), count)
+    // `active` can outlive a narrowing query; clamp it rather than print "4 of 1".
+    let position = active.map_or(1, |index| index.min(count - 1) + 1);
+    format!("{position} of {count}")
 }
 
 #[cfg(test)]
@@ -97,5 +126,19 @@ mod tests {
         assert_eq!(label(None, 0, ""), "");
         assert_eq!(label(None, 0, "zzz"), "No matches");
         assert_eq!(label(Some(2), 12, "abc"), "3 of 12");
+    }
+
+    #[test]
+    fn label_clamps_an_active_index_left_over_from_a_longer_query() {
+        assert_eq!(label(Some(3), 1, "x"), "1 of 1");
+        assert_eq!(label(Some(9), 4, "x"), "4 of 4");
+    }
+
+    #[test]
+    fn matches_fold_non_ascii_case() {
+        assert_eq!(matches("Ärger", "ärger").len(), 1);
+        assert_eq!(matches("café", "CAFÉ"), vec![Match { start: 0, end: 5 }]);
+        // Folding must not shift the offsets of the text that follows.
+        assert_eq!(matches("ßx", "x"), vec![Match { start: 2, end: 3 }]);
     }
 }

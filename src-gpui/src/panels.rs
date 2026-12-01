@@ -337,32 +337,41 @@ impl Workbench {
                 palette,
                 cx,
             ))
-            .child(if palette.appearance.gutter > 0. {
-                // Ledger rules a margin down the left of the response body.
+            .child(
                 div()
                     .flex_1()
                     .min_h_0()
                     .flex()
-                    .child(
-                        div()
-                            .w(px(palette.appearance.gutter))
-                            .flex_none()
-                            .bg(palette.line),
-                    )
-                    .child(
+                    .flex_col()
+                    // Above the theme branch: the find bar is not part of Ledger's
+                    // ruled margin and must exist in every appearance.
+                    .children(self.find_open.then(|| self.find_bar(cx)))
+                    .child(if palette.appearance.gutter > 0. {
+                        // Ledger rules a margin down the left of the response body.
                         div()
                             .flex_1()
-                            .min_w_0()
                             .min_h_0()
                             .flex()
-                            .flex_col()
-                            .children(self.find_open.then(|| self.find_bar(cx)))
-                            .child(stage),
-                    )
-                    .into_any_element()
-            } else {
-                stage.into_any_element()
-            })
+                            .child(
+                                div()
+                                    .w(px(palette.appearance.gutter))
+                                    .flex_none()
+                                    .bg(palette.line),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .min_h_0()
+                                    .flex()
+                                    .flex_col()
+                                    .child(stage),
+                            )
+                            .into_any_element()
+                    } else {
+                        stage.into_any_element()
+                    }),
+            )
             .children(response.and_then(|response| response.as_ref().ok()).and_then(|response| {
                 let limited_display = self.res_section <= 1
                     && response.text(self.res_section == 0).len() > super::RESPONSE_DISPLAY_BYTES;

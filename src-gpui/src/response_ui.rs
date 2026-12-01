@@ -2,8 +2,8 @@ use super::Workbench;
 use crate::{appearance::icon, find, http::Response, workspace_edit};
 use base64::Engine;
 use gpui::{
-    AppContext, Context, Div, ParentElement, SharedString, StatefulInteractiveElement, Styled,
-    Window, div, px,
+    App, AppContext, Context, Div, ParentElement, ScrollStrategy, SharedString,
+    StatefulInteractiveElement, Styled, Window, div, px,
 };
 use gpui_component::{
     RopeExt, Sizable, WindowExt,
@@ -356,10 +356,25 @@ mod tests {
 }
 
 impl Workbench {
+    /// The text the active response pane draws, plus the byte offset each drawn
+    /// line starts at when the pane is a JSON tree.
+    ///
+    /// Pretty renders a JSON object or array as a tree and drops the editor
+    /// entirely (`refresh_body` sets `body = None`), so searching the editor
+    /// alone would make Ctrl+F a no-op on the most common response. The tree's
+    /// own lines are the text the user actually sees.
+    fn find_source(&self, cx: &App) -> Option<(String, Option<Vec<usize>>)> {
+        if let Some(body) = &self.body {
+            return Some((body.read(cx).value().to_string(), None));
+        }
+        let (text, starts) = self.json.as_ref()?.find_index();
+        Some((text, Some(starts)))
+    }
+
     /// Ctrl+F. Only offered where the reference offers it: a settled response
     /// shown as text, never over an error or the Preview and Headers panes.
     pub(super) fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.body.is_none() || self.res_section > 1 {
+        if self.res_section > 1 || self.find_source(cx).is_none() {
             return;
         }
         if self
@@ -378,22 +393,39 @@ impl Workbench {
         cx.notify();
     }
 
-    /// Moves to the next or previous match, wrapping, and puts the caret on it
-    /// so the body scrolls there.
+    /// Moves to the next or previous match, wrapping, and reveals it: the caret
+    /// in the text view, the matching row in the JSON tree.
     pub(super) fn find_step(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(body) = self.body.clone() else {
+        let Some((text, starts)) = self.find_source(cx) else {
             return;
         };
         let query = self.find_query.read(cx).value().to_string();
-        let text = body.read(cx).value().to_string();
         let found = find::matches(&text, &query);
         let next = find::step(self.find_at, found.len(), forward);
         self.find_at = next;
         if let Some(hit) = next.and_then(|index| found.get(index)) {
-            let position = body.read(cx).text().offset_to_position(hit.start);
-            body.update(cx, |state, cx| {
-                state.set_cursor_position(position, window, cx)
-            });
+            match starts {
+                Some(starts) => {
+                    let line = starts
+                        .partition_point(|start| *start <= hit.start)
+                        .saturating_sub(1);
+                    // Non-strict scrolling: a row already on screen stays put.
+                    self.json_scroll.scroll_to_item(line, ScrollStrategy::Top);
+                }
+                None => {
+                    if let Some(body) = self.body.clone() {
+                        let position = body.read(cx).text().offset_to_position(hit.start);
+                        body.update(cx, |state, cx| {
+                            state.set_cursor_position(position, window, cx)
+                        });
+                        // `set_cursor_position` focuses the body, so the query
+                        // has to take the caret back or the next key lands in
+                        // the response.
+                        self.find_query
+                            .update(cx, |state, cx| state.focus(window, cx));
+                    }
+                }
+            }
         }
         cx.notify();
     }
@@ -402,10 +434,8 @@ impl Workbench {
         let p = &self.palette;
         let query = self.find_query.read(cx).value().to_string();
         let text = self
-            .body
-            .as_ref()
-            .map(|body| body.read(cx).value().to_string())
-            .unwrap_or_default();
+            .find_source(cx)
+            .map_or_else(String::new, |(text, _)| text);
         let count = find::matches(&text, &query).len();
         div()
             .flex()

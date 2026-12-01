@@ -98,6 +98,22 @@ impl JsonTree {
         &self.lines
     }
 
+    /// The pretty text of the visible lines, plus the byte offset each line
+    /// starts at. The response find bar searches this so it sees the same text
+    /// the pane draws, and maps a hit back to a line to scroll to.
+    pub(super) fn find_index(&self) -> (String, Vec<usize>) {
+        let mut text = String::new();
+        let mut starts = Vec::with_capacity(self.lines.len());
+        for (index, line) in self.lines.iter().enumerate() {
+            if index > 0 {
+                text.push('\n');
+            }
+            starts.push(text.len());
+            text.push_str(&line_text(line));
+        }
+        (text, starts)
+    }
+
     pub(super) fn toggle(&mut self, path: &Rc<str>) {
         let open = self
             .lines
@@ -282,6 +298,35 @@ fn token(value: &Value) -> Token {
         Value::Bool(flag) => Token::Bool(*flag),
         _ => Token::Null,
     }
+}
+
+/// One visible line as plain text, matching what the row draws. The find bar
+/// searches this, and the tree's own tests compare against it.
+fn line_text(line: &Line) -> String {
+    let key = line
+        .key
+        .as_ref()
+        .map(|key| format!("{key}: "))
+        .unwrap_or_default();
+    let body = match &line.body {
+        Body::Open {
+            array, open: true, ..
+        } => (if *array { "[" } else { "{" }).to_owned(),
+        Body::Open {
+            count, open: false, ..
+        } => format!("…{count}"),
+        Body::Close { array } => (if *array { "]" } else { "}" }).to_owned(),
+        Body::Empty { array } => (if *array { "[]" } else { "{}" }).to_owned(),
+        Body::Scalar(Token::Str(text) | Token::Num(text)) => text.to_string(),
+        Body::Scalar(Token::Bool(value)) => value.to_string(),
+        Body::Scalar(Token::Null) => "null".to_owned(),
+    };
+    let comma = if line.comma && !matches!(line.body, Body::Open { open: true, .. }) {
+        ","
+    } else {
+        ""
+    };
+    format!("{}{key}{body}{comma}", "  ".repeat(line.depth))
 }
 
 fn line_width(line: &Line) -> usize {
@@ -540,38 +585,7 @@ mod tests {
     use super::*;
 
     fn text(tree: &JsonTree) -> Vec<String> {
-        tree.lines()
-            .iter()
-            .map(|line| {
-                let key = line
-                    .key
-                    .as_ref()
-                    .map(|k| format!("{k}: "))
-                    .unwrap_or_default();
-                let body = match &line.body {
-                    Body::Open {
-                        array, open: true, ..
-                    } => (if *array { "[" } else { "{" }).to_owned(),
-                    Body::Open {
-                        count, open: false, ..
-                    } => format!("…{count}"),
-                    Body::Close { array } => (if *array { "]" } else { "}" }).to_owned(),
-                    Body::Empty { array } => (if *array { "[]" } else { "{}" }).to_owned(),
-                    Body::Scalar(Token::Str(s) | Token::Num(s)) => s.to_string(),
-                    Body::Scalar(Token::Bool(b)) => b.to_string(),
-                    Body::Scalar(Token::Null) => "null".to_owned(),
-                };
-                format!(
-                    "{}{key}{body}{}",
-                    "  ".repeat(line.depth),
-                    if line.comma && !matches!(line.body, Body::Open { open: true, .. }) {
-                        ","
-                    } else {
-                        ""
-                    }
-                )
-            })
-            .collect()
+        tree.lines().iter().map(line_text).collect()
     }
 
     #[test]
@@ -619,5 +633,19 @@ mod tests {
         assert_eq!(text(&tree)[1], format!("  \"wide\": …{}", OPEN_SIZE + 1));
         let deep = JsonTree::parse(r#"{"a":{"b":{"c":{"d":1}}}}"#).unwrap();
         assert!(text(&deep).iter().any(|line| line.ends_with("\"c\": …1")));
+    }
+
+    #[test]
+    fn find_index_maps_a_match_back_to_its_drawn_line() {
+        let tree = JsonTree::parse(r#"{"alpha":1,"beta":[2,3]}"#).unwrap();
+        let (haystack, starts) = tree.find_index();
+        assert_eq!(haystack, text(&tree).join("\n"));
+        assert_eq!(starts.len(), text(&tree).len());
+
+        let at = haystack.find("beta").expect("beta is drawn");
+        let line = starts
+            .partition_point(|start| *start <= at)
+            .saturating_sub(1);
+        assert!(text(&tree)[line].contains("beta"));
     }
 }

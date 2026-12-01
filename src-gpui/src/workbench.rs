@@ -588,7 +588,9 @@ impl Workbench {
         workspace.active_tab = match old_active {
             _ if workspace.tabs.is_empty() => None,
             Some(active) if index < active => Some(active - 1),
-            Some(active) if index == active => Some(active.min(workspace.tabs.len() - 1)),
+            // Closing the active tab falls back to the last one, like
+            // `closeTab` in `ui/app.js` (`selectTab(state.tabs.at(-1))`).
+            Some(active) if index == active => Some(workspace.tabs.len() - 1),
             active => active,
         };
         if let Some(key) = result_key {

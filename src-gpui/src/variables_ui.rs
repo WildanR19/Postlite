@@ -163,7 +163,8 @@ impl Workbench {
         let keys: Vec<String> = self
             .completion_keys()
             .into_iter()
-            .filter(|key| key.to_lowercase().starts_with(&prefix))
+            // The reference matches anywhere in the name, so `{{url` finds `baseUrl`.
+            .filter(|key| key.to_lowercase().contains(&prefix))
             .collect();
         if keys.is_empty() {
             return None;
