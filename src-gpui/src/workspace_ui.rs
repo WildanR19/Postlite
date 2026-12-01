@@ -9,7 +9,7 @@ use gpui_component::{
     input::{Input, InputState},
 };
 use serde_json::{Value, json};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::{postman, workspace::Workspace, workspace_edit};
 
@@ -495,38 +495,61 @@ impl Workbench {
                 Ok(Ok(None)) | Err(_) => return,
                 Ok(Err(error)) => vec![Err(format!("Could not open import dialog: {error}"))],
             };
-            let _ = view.update(cx, |this, cx| {
-                let mut changed = false;
-                let mut reports = Vec::new();
-                for outcome in result {
-                    match outcome {
-                        Ok(Import::Collection(import)) => {
-                            if import.skipped_auth > 0 {
-                                reports.push(format!(
-                                    "Skipped {} requests with unsupported authentication",
-                                    import.skipped_auth
-                                ));
-                            }
-                            this.expanded
-                                .insert(val(&import.collection, "id").to_owned());
-                            this.workspace_mut().collections.push(import.collection);
-                            changed = true;
-                        }
-                        Ok(Import::Environment(environment)) => {
-                            this.workspace_mut().environments.push(environment);
-                            changed = true;
-                        }
-                        Err(error) => reports.push(error),
-                    }
-                }
-                this.error = (!reports.is_empty()).then(|| reports.join(" · "));
-                if changed {
-                    this.changed(cx);
-                }
-                cx.notify();
-            });
+            let _ = view.update(cx, |this, cx| this.apply_imports(result, cx));
         })
         .detach();
+    }
+
+    /// Import files dropped onto the window. Reads off the main thread and hands the
+    /// outcomes to the same branch the file dialog uses.
+    pub(super) fn import_dropped(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        if paths.is_empty() {
+            return;
+        }
+        cx.spawn(async move |view, cx| {
+            let task = cx.background_executor().spawn(async move {
+                paths
+                    .iter()
+                    .map(|path| import_path(path))
+                    .collect::<Vec<_>>()
+            });
+            let result = task.await;
+            let _ = view.update(cx, |this, cx| this.apply_imports(result, cx));
+        })
+        .detach();
+    }
+
+    /// Fold parsed imports into the workspace. Shared by the dialog and the drop target
+    /// so the two entry points cannot drift.
+    fn apply_imports(&mut self, result: Vec<Result<Import, String>>, cx: &mut Context<Self>) {
+        let mut changed = false;
+        let mut reports = Vec::new();
+        for outcome in result {
+            match outcome {
+                Ok(Import::Collection(import)) => {
+                    if import.skipped_auth > 0 {
+                        reports.push(format!(
+                            "Skipped {} requests with unsupported authentication",
+                            import.skipped_auth
+                        ));
+                    }
+                    self.expanded
+                        .insert(val(&import.collection, "id").to_owned());
+                    self.workspace_mut().collections.push(import.collection);
+                    changed = true;
+                }
+                Ok(Import::Environment(environment)) => {
+                    self.workspace_mut().environments.push(environment);
+                    changed = true;
+                }
+                Err(error) => reports.push(error),
+            }
+        }
+        self.error = (!reports.is_empty()).then(|| reports.join(" · "));
+        if changed {
+            self.changed(cx);
+        }
+        cx.notify();
     }
 
     pub(super) fn export_resource(&mut self, id: &str, cx: &mut Context<Self>) {
@@ -556,25 +579,35 @@ impl Workbench {
     }
 }
 
+#[derive(Debug)]
 enum Import {
     Collection(postman::CollectionImport),
     Environment(Value),
 }
 
+/// Parse an import from raw bytes, so the file dialog and the OS drop target share one
+/// parser. `name` is only used to say which file failed.
+fn import_bytes(name: &str, bytes: &[u8]) -> Result<Import, String> {
+    let document: Value =
+        serde_json::from_slice(bytes).map_err(|_| format!("{name}: not valid JSON"))?;
+    if postman::is_collection(&document) {
+        postman::import_collection(&document)
+            .map(Import::Collection)
+            .map_err(|error| format!("{name}: {error}"))
+    } else if postman::is_environment(&document) {
+        postman::import_environment(&document)
+            .map(Import::Environment)
+            .map_err(|error| format!("{name}: {error}"))
+    } else {
+        Err(format!("{name}: not a Postman export"))
+    }
+}
+
 fn import_path(path: &Path) -> Result<Import, String> {
-    let result = std::fs::read(path)
-        .map_err(|error| error.to_string())
-        .and_then(|data| serde_json::from_slice(&data).map_err(|error| error.to_string()))
-        .and_then(|document| {
-            if postman::is_collection(&document) {
-                postman::import_collection(&document).map(Import::Collection)
-            } else if postman::is_environment(&document) {
-                postman::import_environment(&document).map(Import::Environment)
-            } else {
-                Err("Unsupported Postman JSON".into())
-            }
-        });
-    result.map_err(|error| format!("{}: {error}", path.display()))
+    let name = path.display().to_string();
+    std::fs::read(path)
+        .map_err(|error| format!("{name}: {error}"))
+        .and_then(|data| import_bytes(&name, &data))
 }
 
 pub(super) fn find_node<'a>(nodes: &'a [Value], id: &str) -> Option<&'a Value> {
@@ -587,4 +620,27 @@ pub(super) fn find_node<'a>(nodes: &'a [Value], id: &str) -> Option<&'a Value> {
                 .and_then(|children| find_node(children, id))
         }
     })
+}
+
+#[cfg(test)]
+mod import_tests {
+    use super::*;
+
+    #[test]
+    fn import_bytes_reports_what_it_rejected() {
+        let error = import_bytes("x.json", b"not json").unwrap_err();
+        assert!(error.contains("not valid JSON"), "{error}");
+
+        let error = import_bytes("x.json", br#"{"hello":"world"}"#).unwrap_err();
+        assert!(error.contains("not a Postman"), "{error}");
+    }
+
+    #[test]
+    fn import_bytes_accepts_a_collection() {
+        let bytes = br#"{"info":{"name":"C","schema":"https://schema.getpostman.com/json/collection/v2.1.0/collection.json"},"item":[]}"#;
+        assert!(matches!(
+            import_bytes("c.json", bytes),
+            Ok(Import::Collection(_))
+        ));
+    }
 }

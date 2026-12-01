@@ -14,6 +14,7 @@ static URL_PATH: LazyLock<Regex> = LazyLock::new(|| {
 static PATH_VARIABLE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r":([A-Za-z0-9_]+)").expect("literal path variable regex"));
 
+#[derive(Debug)]
 pub struct CollectionImport {
     pub collection: Value,
     pub skipped_auth: usize,
