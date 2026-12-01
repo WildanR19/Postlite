@@ -526,21 +526,17 @@ impl Workbench {
         let mut reports = Vec::new();
         for outcome in result {
             match outcome {
-                Ok(Import::Collection(import)) => {
-                    if import.skipped_auth > 0 {
-                        reports.push(format!(
-                            "Skipped {} requests with unsupported authentication",
-                            import.skipped_auth
-                        ));
+                Ok(import) => {
+                    reports.extend(import.reports);
+                    for collection in import.collections {
+                        self.expanded.insert(val(&collection, "id").to_owned());
+                        self.workspace_mut().collections.push(collection);
+                        changed = true;
                     }
-                    self.expanded
-                        .insert(val(&import.collection, "id").to_owned());
-                    self.workspace_mut().collections.push(import.collection);
-                    changed = true;
-                }
-                Ok(Import::Environment(environment)) => {
-                    self.workspace_mut().environments.push(environment);
-                    changed = true;
+                    for environment in import.environments {
+                        self.workspace_mut().environments.push(environment);
+                        changed = true;
+                    }
                 }
                 Err(error) => reports.push(error),
             }
@@ -579,11 +575,7 @@ impl Workbench {
     }
 }
 
-#[derive(Debug)]
-enum Import {
-    Collection(postman::CollectionImport),
-    Environment(Value),
-}
+use crate::import_util::Import;
 
 /// Parse an import from raw bytes, so the file dialog and the OS drop target share one
 /// parser. `name` is only used to say which file failed.
@@ -591,13 +583,26 @@ fn import_bytes(name: &str, bytes: &[u8]) -> Result<Import, String> {
     let document: Value =
         serde_json::from_slice(bytes).map_err(|_| format!("{name}: not valid JSON"))?;
     if postman::is_collection(&document) {
-        postman::import_collection(&document)
-            .map(Import::Collection)
-            .map_err(|error| format!("{name}: {error}"))
+        let loaded =
+            postman::import_collection(&document).map_err(|error| format!("{name}: {error}"))?;
+        let mut result = Import {
+            collections: vec![loaded.collection],
+            ..Import::default()
+        };
+        if loaded.skipped_auth > 0 {
+            result.reports.push(format!(
+                "Skipped {} requests with unsupported authentication",
+                loaded.skipped_auth
+            ));
+        }
+        Ok(result)
     } else if postman::is_environment(&document) {
-        postman::import_environment(&document)
-            .map(Import::Environment)
-            .map_err(|error| format!("{name}: {error}"))
+        let environment =
+            postman::import_environment(&document).map_err(|error| format!("{name}: {error}"))?;
+        Ok(Import {
+            environments: vec![environment],
+            ..Import::default()
+        })
     } else {
         Err(format!("{name}: not a Postman export"))
     }
@@ -638,9 +643,6 @@ mod import_tests {
     #[test]
     fn import_bytes_accepts_a_collection() {
         let bytes = br#"{"info":{"name":"C","schema":"https://schema.getpostman.com/json/collection/v2.1.0/collection.json"},"item":[]}"#;
-        assert!(matches!(
-            import_bytes("c.json", bytes),
-            Ok(Import::Collection(_))
-        ));
+        assert_eq!(import_bytes("c.json", bytes).unwrap().collections.len(), 1);
     }
 }
