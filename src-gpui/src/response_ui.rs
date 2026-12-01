@@ -1,13 +1,13 @@
 use super::Workbench;
-use crate::{appearance::icon, http::Response, workspace_edit};
+use crate::{appearance::icon, find, http::Response, workspace_edit};
 use base64::Engine;
 use gpui::{
     AppContext, Context, Div, ParentElement, SharedString, StatefulInteractiveElement, Styled,
     Window, div, px,
 };
 use gpui_component::{
-    Sizable, WindowExt,
-    button::Button,
+    RopeExt, Sizable, WindowExt,
+    button::{Button, ButtonVariants},
     input::{Input, InputState},
     menu::{DropdownMenu, PopupMenuItem},
 };
@@ -352,5 +352,105 @@ mod tests {
     fn html_preview_rejects_excessive_element_counts() {
         let source = "<p>x</p>".repeat(super::MAX_PREVIEW_NODES);
         assert!(super::safe_html(&source).is_none());
+    }
+}
+
+impl Workbench {
+    /// Ctrl+F. Only offered where the reference offers it: a settled response
+    /// shown as text, never over an error or the Preview and Headers panes.
+    pub(super) fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.body.is_none() || self.res_section > 1 {
+            return;
+        }
+        if self
+            .active_response()
+            .is_none_or(|response| response.is_err())
+        {
+            return;
+        }
+        self.find_open = true;
+        self.find_at = None;
+        let query = self.find_query.clone();
+        query.update(cx, |state, cx| {
+            state.set_value(String::new(), window, cx);
+            state.focus(window, cx);
+        });
+        cx.notify();
+    }
+
+    /// Moves to the next or previous match, wrapping, and puts the caret on it
+    /// so the body scrolls there.
+    pub(super) fn find_step(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(body) = self.body.clone() else {
+            return;
+        };
+        let query = self.find_query.read(cx).value().to_string();
+        let text = body.read(cx).value().to_string();
+        let found = find::matches(&text, &query);
+        let next = find::step(self.find_at, found.len(), forward);
+        self.find_at = next;
+        if let Some(hit) = next.and_then(|index| found.get(index)) {
+            let position = body.read(cx).text().offset_to_position(hit.start);
+            body.update(cx, |state, cx| {
+                state.set_cursor_position(position, window, cx)
+            });
+        }
+        cx.notify();
+    }
+
+    pub(super) fn find_bar(&self, cx: &mut Context<Self>) -> Div {
+        let p = &self.palette;
+        let query = self.find_query.read(cx).value().to_string();
+        let text = self
+            .body
+            .as_ref()
+            .map(|body| body.read(cx).value().to_string())
+            .unwrap_or_default();
+        let count = find::matches(&text, &query).len();
+        div()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .px(px(10.))
+            .py(px(4.))
+            .bg(p.side)
+            .border_b_1()
+            .border_color(p.line)
+            .child(
+                div()
+                    .w(px(220.))
+                    .child(Input::new(&self.find_query).small()),
+            )
+            .child(
+                div()
+                    .text_size(px(11.))
+                    .text_color(p.dim)
+                    .child(find::label(self.find_at, count, &query)),
+            )
+            .child(
+                Button::new("find-previous")
+                    .ghost()
+                    .small()
+                    .label("↑")
+                    .on_click(cx.listener(|this, _, window, cx| this.find_step(false, window, cx))),
+            )
+            .child(
+                Button::new("find-next")
+                    .ghost()
+                    .small()
+                    .label("↓")
+                    .on_click(cx.listener(|this, _, window, cx| this.find_step(true, window, cx))),
+            )
+            .child(
+                Button::new("find-close")
+                    .ghost()
+                    .small()
+                    .label("Close")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.find_open = false;
+                        this.find_at = None;
+                        cx.notify();
+                    })),
+            )
     }
 }

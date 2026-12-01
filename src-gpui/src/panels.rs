@@ -349,7 +349,16 @@ impl Workbench {
                             .flex_none()
                             .bg(palette.line),
                     )
-                    .child(div().flex_1().min_w_0().min_h_0().flex().flex_col().child(stage))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .min_h_0()
+                            .flex()
+                            .flex_col()
+                            .children(self.find_open.then(|| self.find_bar(cx)))
+                            .child(stage),
+                    )
                     .into_any_element()
             } else {
                 stage.into_any_element()

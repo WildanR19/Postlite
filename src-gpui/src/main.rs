@@ -3,6 +3,7 @@
 mod appearance;
 mod backup;
 mod curl;
+mod find;
 mod history;
 mod http;
 mod oauth;

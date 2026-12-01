@@ -93,6 +93,9 @@ pub(super) struct Workbench {
     url: Entity<InputState>,
     search: Entity<InputState>,
     filter: String,
+    find_open: bool,
+    find_query: Entity<InputState>,
+    find_at: Option<usize>,
     body: Option<Entity<InputState>>,
     json: Option<json_tree::JsonTree>,
     tree_menu: Option<tree_menu::TreeMenu>,
@@ -153,6 +156,11 @@ impl Workbench {
         let url = cx.new(|cx| InputState::new(window, cx).placeholder("Enter URL or paste text"));
         let search =
             cx.new(|cx| InputState::new(window, cx).placeholder(Rail::Collections.filter()));
+        let find_query = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("Find in response")
+                .clean_on_escape()
+        });
         let enter = cx.subscribe_in(&url, window, |this, _, event, window, cx| match event {
             InputEvent::PressEnter { .. } => this.send(window, cx),
             InputEvent::Change if this.sync_url(cx) => this.changed(cx),
@@ -169,6 +177,11 @@ impl Workbench {
                 }
             }
             _ => {}
+        });
+        let find_enter = cx.subscribe_in(&find_query, window, |this, _, event, window, cx| {
+            if let InputEvent::PressEnter { secondary } = event {
+                this.find_step(!*secondary, window, cx);
+            }
         });
         let search_change = cx.subscribe_in(&search, window, |this, input, event, _, cx| {
             if matches!(event, InputEvent::Change) {
@@ -199,6 +212,9 @@ impl Workbench {
             palette,
             url,
             search,
+            find_query,
+            find_open: false,
+            find_at: None,
             filter: String::new(),
             body: None,
             json: None,
@@ -229,7 +245,7 @@ impl Workbench {
             results: HashMap::new(),
             pending: HashMap::new(),
             focus: cx.focus_handle(),
-            _subscriptions: vec![enter, search_change, system_theme],
+            _subscriptions: vec![enter, search_change, find_enter, system_theme],
         };
         // Focus the workbench so shortcuts work before anything is clicked.
         window.focus(&workbench.focus);

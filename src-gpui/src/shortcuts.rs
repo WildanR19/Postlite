@@ -16,6 +16,7 @@ pub(super) enum Shortcut {
     Save,
     NewCollection,
     SearchCollections,
+    Find,
     Settings,
     PreviousTab,
     NextTab,
@@ -26,7 +27,7 @@ pub(super) enum Shortcut {
 
 /// Every shortcut with its description and key caps, in the order the
 /// Shortcuts page lists them.
-pub(super) const SHORTCUTS: [(Shortcut, &str, &[&str]); 11] = [
+pub(super) const SHORTCUTS: [(Shortcut, &str, &[&str]); 12] = [
     (Shortcut::NewRequest, "New request", &["Ctrl", "N"]),
     (Shortcut::Send, "Send request", &["Ctrl", "Enter"]),
     (Shortcut::Save, "Save request to collection", &["Ctrl", "S"]),
@@ -40,6 +41,7 @@ pub(super) const SHORTCUTS: [(Shortcut, &str, &[&str]); 11] = [
         "Search collections",
         &["Ctrl", "K"],
     ),
+    (Shortcut::Find, "Find in response", &["Ctrl", "F"]),
     (
         Shortcut::Settings,
         "Open application settings",
@@ -91,6 +93,7 @@ impl Shortcut {
             ("enter", _) => Self::Send,
             ("s", false) => Self::Save,
             ("k", false) => Self::SearchCollections,
+            ("f", false) => Self::Find,
             (",", false) => Self::Settings,
             ("pageup", false) => Self::PreviousTab,
             ("pagedown", false) => Self::NextTab,
@@ -121,6 +124,7 @@ impl Workbench {
                 }
                 self.search.update(cx, |input, cx| input.focus(window, cx));
             }
+            Shortcut::Find => self.open_find(window, cx),
             Shortcut::Settings => self.open_settings(window, cx),
             Shortcut::PreviousTab | Shortcut::NextTab => {
                 let count = self.workspace().tabs.len();
@@ -251,6 +255,7 @@ mod tests {
         assert_eq!(press("n", shifted), Some(Shortcut::NewCollection));
         assert_eq!(press("enter", primary), Some(Shortcut::Send));
         assert_eq!(press("pagedown", primary), Some(Shortcut::NextTab));
+        assert_eq!(press("f", primary), Some(Shortcut::Find));
         assert_eq!(press("up", Modifiers::alt()), Some(Shortcut::MoveUp));
         assert_eq!(press("n", Modifiers::none()), None);
         assert_eq!(press("s", shifted), None);
