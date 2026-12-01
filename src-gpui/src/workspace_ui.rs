@@ -479,7 +479,7 @@ impl Workbench {
             files: true,
             directories: false,
             multiple: true,
-            prompt: Some("Import Postman JSON".into()),
+            prompt: Some("Import Postman, Insomnia or Hoppscotch JSON".into()),
         });
         cx.spawn(async move |view, cx| {
             let result = match prompt.await {
@@ -603,8 +603,19 @@ fn import_bytes(name: &str, bytes: &[u8]) -> Result<Import, String> {
             environments: vec![environment],
             ..Import::default()
         })
+    } else if crate::insomnia::looks_like(&document) {
+        Ok(crate::insomnia::import(&document))
+    } else if crate::insomnia::is_export(&document) {
+        let format = document["__export_format"].as_i64().unwrap_or_default();
+        Err(format!(
+            "{name}: Insomnia export format {format} is unsupported — re-export with format 4"
+        ))
+    } else if crate::hoppscotch::looks_like_collections(&document) {
+        Ok(crate::hoppscotch::import_collections(&document))
+    } else if crate::hoppscotch::looks_like_environments(&document) {
+        Ok(crate::hoppscotch::import_environments(&document))
     } else {
-        Err(format!("{name}: not a Postman export"))
+        Err(format!("{name}: not a recognised export"))
     }
 }
 
@@ -637,12 +648,62 @@ mod import_tests {
         assert!(error.contains("not valid JSON"), "{error}");
 
         let error = import_bytes("x.json", br#"{"hello":"world"}"#).unwrap_err();
-        assert!(error.contains("not a Postman"), "{error}");
+        assert!(error.contains("not a recognised export"), "{error}");
     }
 
     #[test]
     fn import_bytes_accepts_a_collection() {
         let bytes = br#"{"info":{"name":"C","schema":"https://schema.getpostman.com/json/collection/v2.1.0/collection.json"},"item":[]}"#;
         assert_eq!(import_bytes("c.json", bytes).unwrap().collections.len(), 1);
+    }
+
+    #[test]
+    fn postman_detection_wins_on_ambiguous_documents() {
+        let doc = json!({"item":[],"folders":[],"requests":[]});
+        let imported = import_bytes("x.json", doc.to_string().as_bytes()).unwrap();
+        assert_eq!(imported.collections.len(), 1);
+        assert!(imported.reports.is_empty());
+    }
+
+    #[test]
+    fn insomnia_v4_routes_to_a_collection_and_environment() {
+        let bytes = br#"{"_type":"export","__export_format":4,"resources":[
+            {"_id":"w","_type":"workspace","name":"W"},
+            {"_id":"r","_type":"request","parentId":"w","name":"R","method":"GET","url":"https://x.test"},
+            {"_id":"e","_type":"environment","parentId":"w","name":"E","data":{}}
+        ]}"#;
+        let imported = import_bytes("i.json", bytes).unwrap();
+        assert_eq!(imported.collections.len(), 1);
+        assert_eq!(imported.environments.len(), 1);
+    }
+
+    #[test]
+    fn insomnia_other_formats_get_an_actionable_error() {
+        let bytes = br#"{"_type":"export","__export_format":3,"resources":[]}"#;
+        let error = import_bytes("i.json", bytes).unwrap_err();
+        assert!(
+            error.contains("format 3") && error.contains("format 4"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn hoppscotch_collections_and_environments_route_separately() {
+        let collections = br#"[{"name":"H","requests":[{"name":"R","method":"GET","endpoint":"https://h.test"}]}]"#;
+        assert_eq!(
+            import_bytes("h.json", collections)
+                .unwrap()
+                .collections
+                .len(),
+            1
+        );
+        let environments = br#"[{"name":"E","variables":[{"key":"k","currentValue":"v"}]}]"#;
+        assert_eq!(
+            import_bytes("e.json", environments)
+                .unwrap()
+                .environments
+                .len(),
+            1
+        );
     }
 }

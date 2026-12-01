@@ -315,7 +315,7 @@ const PREFS: &[Pref] = &[
         Page::Transfer,
         "Postman collection",
         "Collections and environments",
-        "Import Postman v2 collection or environment files, or export one from this workspace.",
+        "Import Postman, Insomnia v4 or Hoppscotch collection and environment files, or export one from this workspace.",
         Control::Actions(&[
             (Action::ImportPostman, "Import…"),
             (Action::ExportCollection, "Export collection"),

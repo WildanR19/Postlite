@@ -16,14 +16,6 @@ pub struct Import {
     pub reports: Vec<String>,
 }
 
-impl Import {
-    pub fn merge(&mut self, other: Import) {
-        self.collections.extend(other.collections);
-        self.environments.extend(other.environments);
-        self.reports.extend(other.reports);
-    }
-}
-
 pub fn new_id() -> String {
     Uuid::new_v4().to_string()
 }
@@ -180,17 +172,5 @@ mod util_tests {
         assert_eq!(batch.collections[0]["variables"], json!([]));
         assert_eq!(batch.collections[0]["environmentId"], Value::Null);
         assert_eq!(batch.environments[0]["variables"][0]["secret"], false);
-    }
-
-    #[test]
-    fn merge_keeps_every_batch_and_report() {
-        let mut first = Import::default();
-        first.reports.push("one".into());
-        let mut second = Import::default();
-        second.collections.push(json!({"name": "C"}));
-        second.reports.push("two".into());
-        first.merge(second);
-        assert_eq!(first.collections.len(), 1);
-        assert_eq!(first.reports, vec!["one", "two"]);
     }
 }
