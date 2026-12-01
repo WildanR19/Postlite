@@ -42,7 +42,7 @@ use gpui_component::{
     Disableable, Sizable,
     button::{Button, ButtonVariants},
     input::{Input, InputEvent, InputState},
-    menu::{DropdownMenu, PopupMenuItem},
+    menu::{ContextMenuExt, DropdownMenu, PopupMenuItem},
 };
 use layout::{Axis, Layout};
 use serde_json::{Value, json};
@@ -1242,6 +1242,8 @@ impl Workbench {
             .border_b_1()
             .border_color(p.line);
         let workspace = self.workspace();
+        let count = workspace.tabs.len();
+        let view = cx.entity().downgrade();
         for (index, tab) in workspace.tabs.iter().enumerate() {
             let selected = workspace.active_tab == Some(index);
             let env = tab["kind"] == "environment";
@@ -1311,8 +1313,8 @@ impl Workbench {
             } else {
                 item.child(method_chip(method(tab), p, 48.))
             };
-            tabs = tabs.child(
-                item.child(
+            let entry = item
+                .child(
                     div()
                         .flex_1()
                         .min_w_0()
@@ -1331,8 +1333,40 @@ impl Workbench {
                 )
                 .on_click(
                     cx.listener(move |this, _, window, cx| this.select_tab(index, window, cx)),
-                ),
-            );
+                );
+            // Closing runs through `close_tab` one index at a time, highest
+            // first, so results and the active index stay consistent.
+            tabs = tabs.child(if count > 1 {
+                let view = view.clone();
+                entry
+                    .context_menu(move |menu, _, _| {
+                        let others = view.clone();
+                        let all = view.clone();
+                        menu.item(PopupMenuItem::new("Close others").on_click(
+                            move |_, window, cx| {
+                                let _ = others.update(cx, |this, cx| {
+                                    for target in
+                                        crate::workspace_edit::others_to_close(count, index)
+                                    {
+                                        this.close_tab(target, window, cx);
+                                    }
+                                });
+                            },
+                        ))
+                        .item(
+                            PopupMenuItem::new("Close all").on_click(move |_, window, cx| {
+                                let _ = all.update(cx, |this, cx| {
+                                    for target in crate::workspace_edit::all_to_close(count) {
+                                        this.close_tab(target, window, cx);
+                                    }
+                                });
+                            }),
+                        )
+                    })
+                    .into_any_element()
+            } else {
+                entry.into_any_element()
+            });
         }
         tabs.child(
             icon_button("new-request-tab", "plus", p.faint, p.hover, 26.)

@@ -306,3 +306,31 @@ mod tests {
         assert_eq!(workspace.tabs[1]["id"], "second");
     }
 }
+
+/// Indices to close so only `keep` survives, highest first: removing a higher
+/// index never shifts one still waiting to be removed.
+pub fn others_to_close(count: usize, keep: usize) -> Vec<usize> {
+    (0..count).rev().filter(|index| *index != keep).collect()
+}
+
+/// Every tab index, highest first, for the same reason.
+pub fn all_to_close(count: usize) -> Vec<usize> {
+    (0..count).rev().collect()
+}
+
+#[cfg(test)]
+mod tab_close_tests {
+    use super::*;
+
+    #[test]
+    fn others_excludes_the_kept_tab_and_comes_back_to_front() {
+        assert_eq!(others_to_close(4, 1), vec![3, 2, 0]);
+    }
+
+    #[test]
+    fn closing_the_only_tab_leaves_nothing_to_remove() {
+        assert_eq!(others_to_close(1, 0), Vec::<usize>::new());
+        assert_eq!(all_to_close(0), Vec::<usize>::new());
+        assert_eq!(all_to_close(3), vec![2, 1, 0]);
+    }
+}
