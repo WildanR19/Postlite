@@ -16,6 +16,17 @@ fn value_string(value: &Value) -> String {
     string_value(value).into_owned()
 }
 
+/// The reference counts skipped auth only when authentication is non-empty.
+/// `truthy` above treats `{}` as true, which would report a skip for nothing.
+fn has_authentication(raw: &Value) -> bool {
+    match raw {
+        Value::Object(map) => !map.is_empty(),
+        Value::Null | Value::Bool(false) => false,
+        Value::String(text) => !text.is_empty(),
+        value => truthy(value),
+    }
+}
+
 fn pick(raw: &Value, names: &[&str]) -> String {
     names
         .iter()
@@ -159,7 +170,7 @@ fn insomnia_request(res: &Value, reports: &mut Vec<String>) -> Value {
         url = url.split('?').next().unwrap_or_default().to_owned();
     }
     let mapped_auth = insomnia_auth(&res["authentication"]);
-    if mapped_auth.is_none() && truthy(&res["authentication"]) {
+    if mapped_auth.is_none() && has_authentication(&res["authentication"]) {
         reports.push("Skipped 1 request with unsupported authentication".into());
     }
     request(
@@ -209,6 +220,7 @@ fn build_children<'a>(
     parent: &str,
     by_parent: &Resources<'a>,
     built: &mut HashSet<String>,
+    known: &mut HashSet<String>,
     items: &mut Vec<Value>,
     reports: &mut Vec<String>,
 ) {
@@ -216,21 +228,18 @@ fn build_children<'a>(
         match text(res, "_type", "") {
             "folder" => {
                 let id = value_string(&res["_id"]);
-                if !built.insert(id) {
+                if !built.insert(id.clone()) {
                     continue;
                 }
+                // A built folder is known: its children must not be treated as
+                // dangling and re-imported at the collection root.
+                known.insert(id.clone());
                 let mapped_auth = insomnia_auth(&res["authentication"]);
-                if mapped_auth.is_none() && truthy(&res["authentication"]) {
+                if mapped_auth.is_none() && has_authentication(&res["authentication"]) {
                     reports.push("Skipped 1 folder with unsupported authentication".into());
                 }
                 let mut children = Vec::new();
-                build_children(
-                    &value_string(&res["_id"]),
-                    by_parent,
-                    built,
-                    &mut children,
-                    reports,
-                );
+                build_children(&id, by_parent, built, known, &mut children, reports);
                 items.push(folder(
                     text(res, "name", "Folder"),
                     children,
@@ -271,7 +280,14 @@ pub fn import(document: &Value) -> Import {
     {
         let id = value_string(&workspace["_id"]);
         let mut items = Vec::new();
-        build_children(&id, &by_parent, &mut built, &mut items, &mut result.reports);
+        build_children(
+            &id,
+            &by_parent,
+            &mut built,
+            &mut known,
+            &mut items,
+            &mut result.reports,
+        );
         let mut environment_id = None;
         for res in by_parent.get(&id).into_iter().flatten() {
             if text(res, "_type", "") == "environment" {
@@ -321,20 +337,22 @@ pub fn import(document: &Value) -> Import {
                     .push(insomnia_request(res, &mut result.reports)),
                 "folder" => {
                     let id = value_string(&res["_id"]);
-                    if !built.insert(id) {
+                    if !built.insert(id.clone()) {
                         continue;
                     }
                     let mapped_auth = insomnia_auth(&res["authentication"]);
-                    if mapped_auth.is_none() && truthy(&res["authentication"]) {
+                    if mapped_auth.is_none() && has_authentication(&res["authentication"]) {
                         result
                             .reports
                             .push("Skipped 1 folder with unsupported authentication".into());
                     }
                     let mut children = Vec::new();
+                    known.insert(id.clone());
                     build_children(
-                        &value_string(&res["_id"]),
+                        &id,
                         &by_parent,
                         &mut built,
+                        &mut known,
                         &mut children,
                         &mut result.reports,
                     );
@@ -487,5 +505,38 @@ mod insomnia_tests {
             1
         );
         assert_eq!(imported.collections[0]["items"][0]["method"], "POST");
+    }
+
+    #[test]
+    fn insomnia_folder_children_do_not_duplicate_at_collection_root() {
+        let doc = json!({
+            "_type": "export", "__export_format": 4, "resources": [
+                {"_id": "w", "_type": "workspace", "name": "W"},
+                {"_id": "f", "_type": "folder", "parentId": "w", "name": "F"},
+                {"_id": "r", "_type": "request", "parentId": "f", "name": "R",
+                 "method": "GET", "url": "https://x.test"}
+            ]
+        });
+        let imported = import(&doc);
+        let items = imported.collections[0]["items"].as_array().unwrap();
+        assert_eq!(
+            items.len(),
+            1,
+            "a folder's request must not be re-imported at root"
+        );
+        assert_eq!(items[0]["items"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn insomnia_empty_auth_object_is_not_counted_as_skipped() {
+        let doc = json!({
+            "_type": "export", "__export_format": 4, "resources": [
+                {"_id": "w", "_type": "workspace", "name": "W"},
+                {"_id": "r", "_type": "request", "parentId": "w", "name": "R",
+                 "method": "GET", "url": "https://x.test", "authentication": {}}
+            ]
+        });
+        let imported = import(&doc);
+        assert!(imported.reports.is_empty(), "{:?}", imported.reports);
     }
 }

@@ -260,7 +260,14 @@ fn hoppscotch_request(raw: &Value, reports: &mut Vec<String>) -> Option<Value> {
         if raw["body"].is_object() || raw["body"].is_array() || raw["body"].is_string() {
             raw["body"].clone()
         } else if raw["rawParams"].is_string() {
-            json!({"contentType": first_nonempty(raw, &["contentType"]), "raw": raw["rawParams"]})
+            // Synthetic body in the modern `{contentType, body}` shape: the
+            // raw text must live in `body`, or hoppscotch_body sees a null and
+            // returns "none", silently dropping the payload.
+            let content_type = first_nonempty(raw, &["contentType"]);
+            json!({
+                "body": raw["rawParams"],
+                "contentType": if content_type.is_empty() { "text/plain" } else { &content_type }
+            })
         } else {
             Value::Null
         };
@@ -456,5 +463,18 @@ mod hoppscotch_tests {
             0
         );
         assert!(!imported.reports.is_empty(), "{:?}", imported.reports);
+    }
+
+    #[test]
+    fn hoppscotch_legacy_raw_params_body_is_imported() {
+        let doc = json!({"name": "H", "requests": [
+            {"name": "R", "method": "POST", "endpoint": "https://h.test",
+             "rawParams": "a=b", "contentType": "text/plain"}
+        ]});
+        let imported = import_collections(&doc);
+        let mapped = &imported.collections[0]["items"][0]["body"];
+        assert_eq!(mapped["mode"], "raw");
+        assert_eq!(mapped["raw"], "a=b");
+        assert_eq!(mapped["contentType"], "text/plain");
     }
 }
