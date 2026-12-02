@@ -14,6 +14,8 @@ mod oauth_ui;
 mod panels;
 #[path = "response_ui.rs"]
 mod response_ui;
+#[path = "runner_ui.rs"]
+mod runner_ui;
 #[path = "session_ui.rs"]
 mod session_ui;
 #[path = "settings_ui.rs"]

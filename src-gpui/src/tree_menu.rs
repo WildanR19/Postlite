@@ -16,6 +16,7 @@ pub(super) enum MenuAction {
     NewFolder,
     Variables,
     OAuth,
+    RunCollection,
     Export,
     Delete,
 }
@@ -27,6 +28,7 @@ impl MenuAction {
             Self::NewFolder => "New folder",
             Self::Variables => "Variables",
             Self::OAuth => "OAuth 2.0 settings",
+            Self::RunCollection => "Run collection",
             Self::Export => "Export",
             Self::Delete => "Delete",
         }
@@ -38,15 +40,16 @@ impl MenuAction {
             Self::NewFolder => "folder-plus",
             Self::Variables => "braces",
             Self::OAuth => "gear",
+            Self::RunCollection => "send",
             Self::Export => "export",
             Self::Delete => "trash",
         }
     }
 
     /// Actions in display order; `None` draws a divider between groups.
-    pub(super) fn for_item(container: bool, export: bool) -> Vec<Option<Self>> {
+    pub(super) fn for_item(kind: MenuKind, export: bool) -> Vec<Option<Self>> {
         let mut actions = vec![Some(Self::Rename)];
-        if container {
+        if matches!(kind, MenuKind::Collection | MenuKind::Folder) {
             actions.extend([
                 Some(Self::NewFolder),
                 None,
@@ -54,8 +57,11 @@ impl MenuAction {
                 Some(Self::OAuth),
             ]);
         }
+        if kind == MenuKind::Collection {
+            actions.extend([None, Some(Self::RunCollection)]);
+        }
         if export {
-            actions.extend([None, Some(Self::Export)]);
+            actions.push(Some(Self::Export));
         }
         actions.extend([None, Some(Self::Delete)]);
         actions
@@ -100,13 +106,12 @@ impl Workbench {
         event: &MouseDownEvent,
         cx: &mut Context<Self>,
     ) {
-        let container = matches!(kind, MenuKind::Collection | MenuKind::Folder);
         let export = matches!(kind, MenuKind::Collection | MenuKind::Environment);
         self.tree_menu = Some(TreeMenu {
             id,
             label,
             kind,
-            actions: MenuAction::for_item(container, export),
+            actions: MenuAction::for_item(kind, export),
             position: event.position,
         });
         cx.stop_propagation();
@@ -139,6 +144,7 @@ impl Workbench {
                     self.edit_parent_oauth(&id, &config, window, cx);
                 }
             }
+            MenuAction::RunCollection => self.open_runner(id, window, cx),
             MenuAction::Export => self.export_resource(&id, cx),
             MenuAction::Delete => self.remove_resource(id, window, cx),
         }
@@ -285,10 +291,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn menus_group_actions_and_end_with_delete() {
+    fn collection_menu_offers_run_before_export() {
         use MenuAction::*;
         assert_eq!(
-            MenuAction::for_item(true, true),
+            MenuAction::for_item(MenuKind::Collection, true),
             [
                 Some(Rename),
                 Some(NewFolder),
@@ -296,13 +302,31 @@ mod tests {
                 Some(Variables),
                 Some(OAuth),
                 None,
+                Some(RunCollection),
                 Some(Export),
                 None,
                 Some(Delete)
             ]
         );
+    }
+
+    #[test]
+    fn non_collection_menus_do_not_offer_run() {
+        use MenuAction::*;
         assert_eq!(
-            MenuAction::for_item(false, false),
+            MenuAction::for_item(MenuKind::Folder, false),
+            [
+                Some(Rename),
+                Some(NewFolder),
+                None,
+                Some(Variables),
+                Some(OAuth),
+                None,
+                Some(Delete)
+            ]
+        );
+        assert_eq!(
+            MenuAction::for_item(MenuKind::Request, false),
             [Some(Rename), None, Some(Delete)]
         );
     }
