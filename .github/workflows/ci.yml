@@ -109,6 +109,6 @@ jobs:
         with:
           name: postlite-gpui-${{ matrix.platform }}
           path: |
-            src-gpui/target/release/postlite-gpui.exe
-            src-gpui/target/release/postlite-gpui
+            src-gpui/target/release/postlite.exe
+            src-gpui/target/release/postlite
           if-no-files-found: error

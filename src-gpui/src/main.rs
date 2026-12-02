@@ -63,7 +63,7 @@ fn main() {
             (path.exists().then(|| path.clone()), Some(path))
         }
         _ => {
-            eprintln!("Usage: postlite-gpui [--workspace PATH | --write-workspace PATH]");
+            eprintln!("Usage: postlite [--workspace PATH | --write-workspace PATH]");
             std::process::exit(2);
         }
     };
@@ -77,13 +77,13 @@ fn main() {
             cx.open_window(
                 WindowOptions {
                     titlebar: Some(TitlebarOptions {
-                        title: Some("Postlite GPUI".into()),
+                        title: Some(workspace::APP_NAME.into()),
                         ..Default::default()
                     }),
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
                     window_min_size: Some(size(px(1080.), px(600.))),
                     // Matches the installed desktop entry so launchers show its icon.
-                    app_id: Some("app.postlite.gpui".into()),
+                    app_id: Some(workspace::APP_IDENTIFIER.into()),
                     ..Default::default()
                 },
                 move |window, cx| {

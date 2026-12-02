@@ -85,7 +85,7 @@ with http.server.ThreadingHTTPServer(("127.0.0.1",0),Echo) as server:
     env=dict(os.environ)
     env.pop("WAYLAND_DISPLAY",None)
     env.pop("WAYLAND_SOCKET",None)
-    executable=root/"src-gpui/target/release/postlite-gpui"
+    executable=root/"src-gpui/target/release/postlite"
     with subprocess.Popen([executable,"--write-workspace",str(path)],env=env) as app:
         try:
             for _ in range(200):

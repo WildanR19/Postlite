@@ -149,7 +149,7 @@ def measure(binary, title, probe, workspace=None):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--tauri", type=Path, default=ROOT / "src-tauri/target/release/postlite")
-    parser.add_argument("--gpui", type=Path, default=ROOT / "src-gpui/target/release/postlite-gpui")
+    parser.add_argument("--gpui", type=Path, default=ROOT / "src-gpui/target/release/postlite")
     parser.add_argument("--runs", type=int, default=7)
     parser.add_argument("--workspace", type=Path, help="copy a fixture into both isolated profiles")
     args = parser.parse_args()

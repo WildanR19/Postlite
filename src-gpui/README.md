@@ -29,7 +29,7 @@ Then build and install for your user in one step:
 sh scripts/install-gpui.sh
 ```
 
-The script installs the binary to `~/.local/bin/postlite-gpui` and adds a **Postlite GPUI** launcher with its icon to your application menu. Run the same command again after pulling changes to update. Other options:
+The script installs the binary to `~/.local/bin/postlite` and adds a **Postlite** launcher with its icon to your application menu. Run the same command again after pulling changes to update. Other options:
 
 ```sh
 sh scripts/install-gpui.sh --no-build             # install the existing release build
@@ -50,14 +50,14 @@ xcode-select --install
 Build with the command above, then start the app from Terminal:
 
 ```sh
-./src-gpui/target/release/postlite-gpui
+./src-gpui/target/release/postlite
 ```
 
 The build is a plain executable, not an `.app` bundle, so it does not appear in Launchpad or the Dock until it runs. To keep it on your `PATH`:
 
 ```sh
 mkdir -p ~/.local/bin
-cp src-gpui/target/release/postlite-gpui ~/.local/bin/
+cp src-gpui/target/release/postlite ~/.local/bin/
 ```
 
 ### Windows
@@ -66,18 +66,18 @@ Install [Visual Studio Build Tools](https://visualstudio.microsoft.com/visual-cp
 
 ```powershell
 cargo build --release --locked --manifest-path src-gpui/Cargo.toml
-.\src-gpui\target\release\postlite-gpui.exe
+.\src-gpui\target\release\postlite.exe
 ```
 
 Release builds open without a console window. To add a Start menu entry, copy the executable somewhere permanent and create a shortcut to it:
 
 ```powershell
-$dir = "$env:LOCALAPPDATA\Programs\Postlite GPUI"
+$dir = "$env:LOCALAPPDATA\Programs\Postlite"
 New-Item -ItemType Directory -Force $dir | Out-Null
-Copy-Item src-gpui\target\release\postlite-gpui.exe $dir
+Copy-Item src-gpui\target\release\postlite.exe $dir
 $shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut(
-  "$([Environment]::GetFolderPath('Programs'))\Postlite GPUI.lnk")
-$shortcut.TargetPath = "$dir\postlite-gpui.exe"
+  "$([Environment]::GetFolderPath('Programs'))\Postlite.lnk")
+$shortcut.TargetPath = "$dir\postlite.exe"
 $shortcut.Save()
 ```
 
@@ -88,14 +88,14 @@ Repeat the build and `Copy-Item` steps to update. The executable has no embedded
 To try a build without installing it:
 
 ```sh
-./src-gpui/target/release/postlite-gpui
+./src-gpui/target/release/postlite
 ```
 
 The GPUI app looks for its own workspace in the OS app-data directory under `app.postlite.gpui`. On first launch it can load the original Tauri workspace. Edits save to the separate GPUI profile. To open a specific fixture or use a writable copy at a chosen location, pass one of these flags.
 
 ```sh
-./src-gpui/target/release/postlite-gpui --workspace /path/to/workspace.json
-./src-gpui/target/release/postlite-gpui --write-workspace /path/to/isolated-copy.json
+./src-gpui/target/release/postlite --workspace /path/to/workspace.json
+./src-gpui/target/release/postlite --write-workspace /path/to/isolated-copy.json
 ```
 
 `--workspace` keeps edits in memory. The save code rejects paths inside the live Tauri app-data directory. The lockfile pins compatible `libc` and `mio` versions because GPUI 0.2.2's archive dependency references the former Linux `libc::ENOATTR` constant.

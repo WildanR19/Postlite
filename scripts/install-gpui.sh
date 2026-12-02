@@ -1,5 +1,5 @@
 #!/usr/bin/env sh
-# Build and install the Postlite GPUI desktop app for the current user.
+# Build and install the Postlite desktop app for the current user.
 #
 #   sh scripts/install-gpui.sh              build, then install to ~/.local
 #   sh scripts/install-gpui.sh --no-build   install the existing release build
@@ -9,10 +9,10 @@
 # Your workspace data lives in the app-data directory and is never touched.
 set -eu
 
-APP_ID="app.postlite.gpui"
+APP_ID="app.postlite.desktop"
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 PREFIX=${PREFIX:-"$HOME/.local"}
-BIN="$PREFIX/bin/postlite-gpui"
+BIN="$PREFIX/bin/postlite"
 DESKTOP="$PREFIX/share/applications/$APP_ID.desktop"
 ICON="$PREFIX/share/icons/hicolor/128x128/apps/$APP_ID.png"
 
@@ -27,7 +27,7 @@ case "${1:-}" in
 --uninstall)
     rm -f "$BIN" "$DESKTOP" "$ICON"
     refresh_menus
-    echo "Removed Postlite GPUI from $PREFIX. Workspace data was kept."
+    echo "Removed Postlite from $PREFIX. Workspace data was kept."
     exit 0
     ;;
 --no-build | "") ;;
@@ -46,7 +46,7 @@ if [ "${1:-}" != "--no-build" ]; then
     cargo build --release --locked --manifest-path "$ROOT/src-gpui/Cargo.toml"
 fi
 
-BUILT="$ROOT/src-gpui/target/release/postlite-gpui"
+BUILT="$ROOT/src-gpui/target/release/postlite"
 if [ ! -x "$BUILT" ]; then
     echo "No release build at $BUILT. Run without --no-build." >&2
     exit 1
@@ -58,7 +58,7 @@ mkdir -p "$(dirname -- "$DESKTOP")"
 cat >"$DESKTOP" <<DESKTOP_ENTRY
 [Desktop Entry]
 Type=Application
-Name=Postlite GPUI
+Name=Postlite
 GenericName=API Client
 Comment=Send and inspect HTTP API requests
 Exec=$BIN
@@ -70,10 +70,10 @@ StartupWMClass=$APP_ID
 DESKTOP_ENTRY
 refresh_menus
 
-echo "Installed Postlite GPUI:"
+echo "Installed Postlite:"
 echo "  binary   $BIN"
 echo "  launcher $DESKTOP"
 case ":$PATH:" in
-*":$PREFIX/bin:"*) echo "Run it from your app menu or with: postlite-gpui" ;;
-*) echo "Run it from your app menu, or add $PREFIX/bin to PATH to use: postlite-gpui" ;;
+*":$PREFIX/bin:"*) echo "Run it from your app menu or with: postlite" ;;
+*) echo "Run it from your app menu, or add $PREFIX/bin to PATH to use: postlite" ;;
 esac

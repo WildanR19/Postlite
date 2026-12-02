@@ -4,6 +4,12 @@ version = "0.1.0"
 edition = "2024"
 publish = false
 
+# The shipped binary takes the name the Tauri build used, so an installer upgrade replaces it
+# in place and every documented path keeps working.
+[[bin]]
+name = "postlite"
+path = "src/main.rs"
+
 [dependencies]
 gpui = "=0.2.2"
 gpui-component = "=0.5.1"
