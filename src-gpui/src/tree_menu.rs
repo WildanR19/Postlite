@@ -13,6 +13,7 @@ use gpui::{
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum MenuAction {
     Rename,
+    Favorite,
     NewFolder,
     Variables,
     OAuth,
@@ -22,9 +23,11 @@ pub(super) enum MenuAction {
 }
 
 impl MenuAction {
-    fn label(self) -> &'static str {
+    fn label(self, favorite: bool) -> &'static str {
         match self {
             Self::Rename => "Rename",
+            Self::Favorite if favorite => "Remove from favorites",
+            Self::Favorite => "Add to favorites",
             Self::NewFolder => "New folder",
             Self::Variables => "Variables",
             Self::OAuth => "OAuth 2.0 settings",
@@ -37,6 +40,7 @@ impl MenuAction {
     fn glyph(self) -> &'static str {
         match self {
             Self::Rename => "pencil",
+            Self::Favorite => "star",
             Self::NewFolder => "folder-plus",
             Self::Variables => "braces",
             Self::OAuth => "gear",
@@ -49,6 +53,9 @@ impl MenuAction {
     /// Actions in display order; `None` draws a divider between groups.
     pub(super) fn for_item(kind: MenuKind, export: bool) -> Vec<Option<Self>> {
         let mut actions = vec![Some(Self::Rename)];
+        if kind == MenuKind::Collection {
+            actions.push(Some(Self::Favorite));
+        }
         if matches!(kind, MenuKind::Collection | MenuKind::Folder) {
             actions.extend([
                 Some(Self::NewFolder),
@@ -92,6 +99,7 @@ pub(super) struct TreeMenu {
     pub label: String,
     pub kind: MenuKind,
     pub actions: Vec<Option<MenuAction>>,
+    pub favorite: bool,
     pub position: Point<Pixels>,
 }
 
@@ -107,11 +115,15 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) {
         let export = matches!(kind, MenuKind::Collection | MenuKind::Environment);
+        let favorite = kind == MenuKind::Collection
+            && find_node(&self.workspace().collections, &id)
+                .is_some_and(|node| node["favorite"] == true);
         self.tree_menu = Some(TreeMenu {
             id,
             label,
             kind,
             actions: MenuAction::for_item(kind, export),
+            favorite,
             position: event.position,
         });
         cx.stop_propagation();
@@ -133,6 +145,7 @@ impl Workbench {
             MenuAction::Rename => {
                 self.ask_name("Rename", NameAction::Rename(id), &menu.label, window, cx)
             }
+            MenuAction::Favorite => self.toggle_favorite(id, cx),
             MenuAction::NewFolder => {
                 self.expanded.insert(id.clone());
                 self.ask_name("New folder", NameAction::Folder(id), "", window, cx)
@@ -147,6 +160,13 @@ impl Workbench {
             MenuAction::RunCollection => self.open_runner(id, window, cx),
             MenuAction::Export => self.export_resource(&id, cx),
             MenuAction::Delete => self.remove_resource(id, window, cx),
+        }
+        cx.notify();
+    }
+
+    pub(super) fn toggle_favorite(&mut self, id: String, cx: &mut Context<Self>) {
+        if crate::workspace_edit::toggle_favorite(self.workspace_mut(), &id).is_some() {
+            self.changed(cx);
         }
         cx.notify();
     }
@@ -189,7 +209,7 @@ impl Workbench {
         for (index, action) in menu.actions.iter().enumerate() {
             list = match action {
                 None => list.child(divider(p)),
-                Some(action) => list.child(menu_item(*action, index, p, cx)),
+                Some(action) => list.child(menu_item(*action, index, p, menu.favorite, cx)),
             };
         }
         Some(
@@ -262,6 +282,7 @@ fn menu_item(
     action: MenuAction,
     index: usize,
     p: &Palette,
+    favorite: bool,
     cx: &mut Context<Workbench>,
 ) -> impl IntoElement {
     let danger = action == MenuAction::Delete;
@@ -282,7 +303,7 @@ fn menu_item(
         .text_color(ink)
         .hover(move |style| style.bg(hover))
         .child(icon(action.glyph(), glyph_ink, 14.))
-        .child(action.label())
+        .child(action.label(favorite))
         .on_click(cx.listener(move |this, _, window, cx| this.run_menu_action(action, window, cx)))
 }
 
@@ -297,6 +318,7 @@ mod tests {
             MenuAction::for_item(MenuKind::Collection, true),
             [
                 Some(Rename),
+                Some(Favorite),
                 Some(NewFolder),
                 None,
                 Some(Variables),
@@ -329,5 +351,11 @@ mod tests {
             MenuAction::for_item(MenuKind::Request, false),
             [Some(Rename), None, Some(Delete)]
         );
+    }
+
+    #[test]
+    fn favorite_label_reflects_the_current_state() {
+        assert_eq!(MenuAction::Favorite.label(false), "Add to favorites");
+        assert_eq!(MenuAction::Favorite.label(true), "Remove from favorites");
     }
 }

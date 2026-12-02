@@ -1060,7 +1060,12 @@ impl Workbench {
         let workspace = self.workspace();
         match self.active_rail {
             Rail::Collections => {
-                for (index, collection) in workspace.collections.iter().enumerate() {
+                // Favorites lead the tree even when a backup or import stored them further down.
+                // Keep each collection's original index so drag reorder still addresses the saved
+                // array, not this display order.
+                let mut ordered = workspace.collections.iter().enumerate().collect::<Vec<_>>();
+                ordered.sort_by_key(|(_, node)| if node["favorite"] == true { 0 } else { 1 });
+                for (index, collection) in ordered {
                     list = list.children(self.tree(collection, 0, "", index, cx));
                 }
             }
@@ -1181,6 +1186,8 @@ impl Workbench {
             _ => tree_menu::MenuKind::Request,
         };
         let targeted = self.tree_menu.as_ref().is_some_and(|menu| menu.id == id);
+        let favorite = depth == 0 && node["favorite"] == true;
+        let star_id = id.clone();
         let open_menu = {
             let (id, label) = (id.clone(), name(node, "Item").to_owned());
             cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
@@ -1212,6 +1219,17 @@ impl Workbench {
                         14.,
                     ))
                     .child(div().truncate().child(name(node, "Folder").to_owned()))
+                    .when(depth == 0, |row| {
+                        row.child(
+                            div()
+                                .id(SharedString::from(format!("favorite-{star_id}")))
+                                .child(icon("star", if favorite { p.accent } else { p.faint }, 12.))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.toggle_favorite(star_id.clone(), cx);
+                                })),
+                        )
+                    })
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if !this.expanded.remove(&id) {
                             this.expanded.insert(id.clone());

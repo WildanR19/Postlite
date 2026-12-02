@@ -13,6 +13,25 @@ pub fn create_collection(workspace: &mut Workspace, name: &str) -> String {
     id
 }
 
+/// Toggle a collection's favorite flag and keep favorites at the head of the stored array, which
+/// is also the order the tree renders. Returns the new flag, or `None` when no collection matches.
+pub fn toggle_favorite(workspace: &mut Workspace, id: &str) -> Option<bool> {
+    let index = workspace
+        .collections
+        .iter()
+        .position(|collection| has_id(collection, id))?;
+    let mut collection = workspace.collections.remove(index);
+    let favorite = collection["favorite"] != true;
+    collection["favorite"] = json!(favorite);
+    let after_favorites = workspace
+        .collections
+        .iter()
+        .filter(|node| node["favorite"] == true)
+        .count();
+    workspace.collections.insert(after_favorites, collection);
+    Some(favorite)
+}
+
 pub fn create_environment(workspace: &mut Workspace, name: &str) -> String {
     let id = Uuid::new_v4().to_string();
     workspace
@@ -456,5 +475,59 @@ mod tab_close_tests {
         assert_eq!(others_to_close(1, 0), Vec::<usize>::new());
         assert_eq!(all_to_close(0), Vec::<usize>::new());
         assert_eq!(all_to_close(3), vec![2, 1, 0]);
+    }
+}
+
+#[cfg(test)]
+mod favorite_tests {
+    use super::*;
+
+    fn workspace() -> Workspace {
+        let mut workspace = Workspace::default();
+        workspace.collections = vec![
+            json!({"id":"one", "name":"One", "favorite":false}),
+            json!({"id":"two", "name":"Two", "favorite":true}),
+            json!({"id":"three", "name":"Three", "favorite":false}),
+        ];
+        workspace
+    }
+
+    #[test]
+    fn favoriting_moves_a_collection_above_the_others() {
+        let mut workspace = workspace();
+        assert_eq!(toggle_favorite(&mut workspace, "one"), Some(true));
+        assert_eq!(
+            workspace
+                .collections
+                .iter()
+                .map(|node| node["id"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            vec!["two", "one", "three"]
+        );
+        assert_eq!(workspace.collections[1]["favorite"], true);
+    }
+
+    #[test]
+    fn unfavoriting_drops_the_collection_into_the_regular_group() {
+        let mut workspace = workspace();
+        assert_eq!(toggle_favorite(&mut workspace, "two"), Some(false));
+        // The webview reinserts after the remaining favorites, which is position 0 here.
+        assert_eq!(
+            workspace
+                .collections
+                .iter()
+                .map(|node| node["id"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            vec!["two", "one", "three"]
+        );
+        assert_eq!(workspace.collections[0]["favorite"], false);
+    }
+
+    #[test]
+    fn an_unknown_id_changes_nothing() {
+        let mut workspace = workspace();
+        assert_eq!(toggle_favorite(&mut workspace, "missing"), None);
+        assert_eq!(workspace.collections[1]["id"], "two");
+        assert_eq!(workspace.collections[1]["favorite"], true);
     }
 }
