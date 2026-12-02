@@ -12,6 +12,7 @@ mod insomnia;
 mod oauth;
 mod postman;
 mod prepare;
+mod runner;
 mod scripts;
 mod workbench;
 mod workspace;
