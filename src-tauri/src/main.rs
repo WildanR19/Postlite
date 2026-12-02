@@ -289,6 +289,39 @@ mod tests {
         (url, handle)
     }
 
+    fn serve_chunked(chunks: Vec<Vec<u8>>) -> (String, thread::JoinHandle<String>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        let handle = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            stream
+                .set_write_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut received = Vec::new();
+            let mut buffer = [0; 1024];
+            while !received.windows(4).any(|bytes| bytes == b"\r\n\r\n") {
+                let count = stream.read(&mut buffer).unwrap();
+                assert_ne!(count, 0, "connection closed before request headers");
+                received.extend_from_slice(&buffer[..count]);
+            }
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n")
+                .unwrap();
+            for chunk in chunks {
+                write!(stream, "{:x}\r\n", chunk.len()).unwrap();
+                stream.write_all(&chunk).unwrap();
+                stream.write_all(b"\r\n").unwrap();
+                stream.flush().unwrap();
+            }
+            stream.write_all(b"0\r\n\r\n").unwrap();
+            String::from_utf8(received).unwrap()
+        });
+        (url, handle)
+    }
+
     #[test]
     fn b64_roundtrip_covers_edge_lengths() {
         // Deterministic xorshift bytes over every length 0..=16 covers the
@@ -441,6 +474,21 @@ mod tests {
             assert_eq!(response.truncated, size > cap);
             server.join().unwrap();
         }
+    }
+
+    #[tokio::test]
+    async fn response_cap_handles_chunked_binary_overflow() {
+        let expected = vec![0xff; 1024];
+        let (url, server) = serve_chunked(vec![vec![0xff; 512], vec![0xff; 512], vec![0x00]]);
+        let mut payload = request();
+        payload.url = url;
+        payload.settings = Some(serde_json::from_value(json!({"max_response_size_kb": 1})).unwrap());
+        let response = run_request(payload, &Ctx::no_jar()).await;
+        server.join().unwrap();
+        assert!(response.error.is_none(), "{:?}", response.error);
+        assert_eq!(response.size_bytes, 1025);
+        assert!(response.truncated);
+        assert_eq!(b64_decode(response.body_b64.as_deref().unwrap()).unwrap(), expected);
     }
 
     #[tokio::test]

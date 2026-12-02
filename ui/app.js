@@ -2704,20 +2704,47 @@ function jtEmpty(value, key, comma, highlight) {
   return line;
 }
 
-function jtApply(node, expanded, ctx) {
+const JT_NODE_BATCH = 500;
+const JT_INITIAL_NODES = 1000;
+
+function jtMore(node, remaining, ctx) {
+  const line = document.createElement("div");
+  line.className = "jt-line jt-more";
+  line.tabIndex = 0;
+  line.setAttribute("role", "button");
+  const unit = Array.isArray(node._jt.value) ? "items" : "keys";
+  line.textContent = `… ${remaining} more ${unit}`;
+  const load = () => jtApply(node, true, ctx);
+  line.addEventListener("click", load);
+  line.addEventListener("keydown", (event) => {
+    if (event.key === "Enter" || event.key === " ") {
+      event.preventDefault();
+      load();
+    }
+  });
+  return line;
+}
+
+function jtApply(node, expanded, ctx, budget = null) {
   const st = node._jt;
   st.expanded = expanded;
   ctx.folds.set(st.path, expanded);
   node.classList.toggle("is-collapsed", !expanded);
   node.firstElementChild.setAttribute("aria-expanded", String(expanded));
-  if (!expanded || st.built) return;
-  st.built = true;
+  if (!expanded || st.complete) return 0;
+  const ownsNodeBudget = ctx.nodeBudget === null;
+  if (ownsNodeBudget) ctx.nodeBudget = budget ?? ctx.initialBudget ?? JT_NODE_BATCH;
+  const nodeBudgetStart = ctx.nodeBudget;
+  const limit = budget ?? (ctx.initialBudget === null ? JT_NODE_BATCH : ctx.initialBudget);
   const kids = node.children[1];
-  const arr = Array.isArray(st.value);
-  const entries = arr ? st.value.map((v, i) => [i, v]) : Object.entries(st.value);
-  entries.forEach(([k, v], i) => {
-    const key = arr ? null : k;
-    const comma = i < entries.length - 1;
+  kids.querySelector(":scope > .jt-more")?.remove();
+  const total = jtCount(st.value);
+  let built = 0;
+  const append = (k, v, i) => {
+    if (ctx.initialBudget !== null) ctx.initialBudget = Math.max(0, ctx.initialBudget - 1);
+    ctx.nodeBudget = Math.max(0, ctx.nodeBudget - 1);
+    const key = Array.isArray(st.value) ? null : k;
+    const comma = i < total - 1;
     const path = st.path ? `${st.path}.${k}` : String(k);
     kids.appendChild(
       jtIsContainer(v) && jtCount(v) > 0
@@ -2726,7 +2753,25 @@ function jtApply(node, expanded, ctx) {
           ? jtEmpty(v, key, comma, ctx.highlight)
           : jtLeaf(v, key, comma, ctx.highlight)
     );
-  });
+    built++;
+  };
+  if (Array.isArray(st.value)) {
+    for (let i = st.builtCount; i < total && built < limit && ctx.nodeBudget > 0 && (ctx.initialBudget === null || ctx.initialBudget > 0); i++) append(i, st.value[i], i);
+  } else {
+    let i = 0;
+    for (const k in st.value) {
+      const index = i++;
+      if (index < st.builtCount) continue;
+      if (built >= limit || ctx.nodeBudget <= 0 || (ctx.initialBudget !== null && ctx.initialBudget <= 0)) break;
+      append(k, st.value[k], index);
+    }
+  }
+  st.builtCount += built;
+  st.complete = st.builtCount >= total;
+  if (!st.complete) kids.appendChild(jtMore(node, total - st.builtCount, ctx));
+  const consumed = nodeBudgetStart - ctx.nodeBudget;
+  if (ownsNodeBudget) ctx.nodeBudget = null;
+  return consumed;
 }
 
 function jtNode(value, key, path, depth, comma, ctx) {
@@ -2761,7 +2806,7 @@ function jtNode(value, key, path, depth, comma, ctx) {
   closeLine.className = "jt-line jt-close";
   closeLine.appendChild(jtSpan("jt-punc", close + (comma ? "," : "")));
   node.appendChild(closeLine);
-  node._jt = { value, path, depth, built: false, expanded: false };
+  node._jt = { value, path, depth, builtCount: 0, complete: false, expanded: false };
   line.addEventListener("click", () => jtApply(node, !node._jt.expanded, ctx));
   line.addEventListener("keydown", (event) => {
     if (event.key === "Enter" || event.key === " ") {
@@ -2771,7 +2816,9 @@ function jtNode(value, key, path, depth, comma, ctx) {
   });
   const expanded = ctx.folds.has(path)
     ? ctx.folds.get(path)
-    : depth === 0 || (depth < JT_DEPTH && jtCount(value) <= JT_SIZE);
+    : (ctx.nodeBudget === null || ctx.nodeBudget > 0)
+      && (ctx.initialBudget === null || ctx.initialBudget > 0)
+      && (depth === 0 || (depth < JT_DEPTH && jtCount(value) <= JT_SIZE));
   jtApply(node, expanded, ctx);
   return node;
 }
@@ -2783,20 +2830,26 @@ function jtBulk(expand) {
   if (!ctx || !root) return;
   if (!expand) {
     for (const node of host.querySelectorAll(".jt-node")) if (node !== root) jtApply(node, false, ctx);
-    jtApply(root, true, ctx);
+    jtApply(root, true, ctx, 0);
     return;
   }
   let budget = JT_BUDGET;
+  const visited = new WeakSet();
   const walk = (node) => {
-    if (budget <= 0) {
-      jtApply(node, false, ctx);
-      return;
-    }
-    jtApply(node, true, ctx);
-    for (const child of node.children[1].children) {
-      budget -= 1;
-      if (child.classList.contains("jt-node")) walk(child);
-    }
+    if (visited.has(node)) return;
+    visited.add(node);
+    do {
+      if (budget <= 0) {
+        jtApply(node, false, ctx, 0);
+        return;
+      }
+      if (!node._jt.complete) budget -= jtApply(node, true, ctx, Math.min(JT_NODE_BATCH, budget));
+      for (const child of node.children[1].children) {
+        if (!child.classList.contains("jt-node")) continue;
+        if (budget <= 0) jtApply(child, false, ctx, 0);
+        else walk(child);
+      }
+    } while (!node._jt.complete && budget > 0);
   };
   walk(root);
   if (budget <= 0) notify("Large response: expanded the first levels only.");
@@ -2825,11 +2878,17 @@ function renderPretty(response) {
   }
   const folds = jtFolds.get(response) ?? new Map();
   jtFolds.set(response, folds);
-  const ctx = { folds, highlight: state.settings.response.syntaxHighlight };
+  const ctx = {
+    folds,
+    highlight: state.settings.response.syntaxHighlight,
+    initialBudget: JT_INITIAL_NODES,
+    nodeBudget: null,
+  };
   host._jtCtx = ctx;
   host.classList.add("jt-host");
   host.style.setProperty("--jt-indent", `${indent === "tab" ? 18 : Number(indent) * 8}px`);
   host.appendChild(jtNode(parsed, null, "", 0, false, ctx));
+  ctx.initialBudget = null;
   syncJsonTools();
 }
 
@@ -3031,6 +3090,39 @@ $("#preview").addEventListener("click", (event) => {
 });
 window.addEventListener("pagehide", () => clearPdfPreview(true));
 
+function clearResponseBodyViews() {
+  $("#raw").textContent = "";
+  const pretty = $("#pretty");
+  pretty.textContent = "";
+  pretty.classList.remove("jt-host");
+  pretty._jtCtx = null;
+}
+
+function unloadPreview() {
+  const frame = $("#html-preview");
+  frame.srcdoc = "";
+  frame.hidden = true;
+  clearPdfPreview();
+  lastPreviewResponse = null;
+}
+
+function renderActiveResponseView() {
+  const response = effectiveResponse();
+  const view = $("#res-tabs .tab.is-active")?.dataset.tab;
+  if (view === "preview") {
+    clearResponseBodyViews();
+    renderPreview();
+    syncJsonTools();
+    return;
+  }
+  unloadPreview();
+  clearResponseBodyViews();
+  if (!response || response.error) return syncJsonTools();
+  if (view === "raw") $("#raw").textContent = response.body;
+  else if (view === "pretty") renderPretty(response);
+  syncJsonTools();
+}
+
 function renderResponse() {
   // The panes re-render below, destroying any search marks — reset the find
   // bar with them (a new send, tab switch, or settings change closes it).
@@ -3065,14 +3157,12 @@ function renderResponse() {
     pill.textContent = "No response";
     $("#time").textContent = "";
     $("#size").textContent = "";
-    renderPretty(null);
-    $("#raw").textContent = "";
     $("#res-headers table").tBodies[0].innerHTML = "";
     $("#res-headers-count").textContent = "";
     $("#copy-res").hidden = true;
     $("#save-res").hidden = true;
     renderTests([]);
-    renderPreview();
+    renderActiveResponseView();
     syncResStage();
     return;
   }
@@ -3084,11 +3174,9 @@ function renderResponse() {
     $("#size").textContent = "";
     $("#copy-res").hidden = true;
     $("#save-res").hidden = true;
-    renderPretty(null);
-    $("#raw").textContent = "";
     $("#res-headers table").tBodies[0].innerHTML = "";
     $("#res-headers-count").textContent = "";
-    renderPreview();
+    renderActiveResponseView();
     syncResStage();
     return;
   }
@@ -3100,18 +3188,11 @@ function renderResponse() {
   pill.textContent = `${response.status} ${response.status_text}`;
   $("#time").textContent = `${response.elapsed_ms} ms`;
   $("#size").textContent = formatSize(response.size_bytes);
-  if (pdfResponse) {
-    $("#raw").textContent = "";
-    renderPretty(null);
-  } else {
-    $("#raw").textContent = response.body;
-    renderPretty(response);
-  }
   $("#res-headers-count").textContent = response.headers.length;
   $("#res-headers table").tBodies[0].innerHTML = response.headers
     .map((h) => `<tr><td>${esc(h.key)}</td><td>${esc(shownHeader(h))}</td></tr>`)
     .join("");
-  if ($("#res-tabs .tab.is-active")?.dataset.tab === "preview") renderPreview();
+  renderActiveResponseView();
   syncResStage();
   syncJsonTools();
 }
@@ -4554,6 +4635,25 @@ let collMenuView = "main";
 
 // Ephemeral runner state — never persisted (see collection-runner spec).
 const runnerState = { active: false, stopRequested: false, phase: "select", nodeId: null, entries: [], endReason: null, dataName: null, dataRows: null, delayMs: 0 };
+const RUNNER_BODY_PREVIEW_BYTES = 16 * 1024;
+
+function runnerResponseSnapshot(response) {
+  const source = response.error ?? response.body ?? "";
+  const bytes = new TextEncoder().encode(source);
+  const preview = new TextDecoder().decode(bytes.slice(0, RUNNER_BODY_PREVIEW_BYTES));
+  const notes = [];
+  if (bytes.length > RUNNER_BODY_PREVIEW_BYTES) notes.push("… (body preview limited to 16 KiB)");
+  if (response.truncated) notes.push("… (response truncated by size limit)");
+  return {
+    status: response.status,
+    status_text: response.status_text,
+    elapsed_ms: response.elapsed_ms,
+    error: response.error,
+    truncated: response.truncated,
+    body: [preview, ...notes].join("\n"),
+  };
+}
+
 // While a run is in flight, per-send history persistence defers to the
 // autosave timer; the run flushes everything once when it ends.
 let runnerCoalescing = false;
@@ -4778,7 +4878,19 @@ runnerDialog.addEventListener("cancel", (event) => {
   if (runnerState.active) { event.preventDefault(); stopRunner(); }
 });
 runnerDialog.addEventListener("close", () => {
+  if (runnerDialog.open) return;
   runnerState.phase = "select";
+  runnerState.nodeId = null;
+  runnerState.entries = [];
+  runnerState.endReason = null;
+  runnerState.stopRequested = false;
+  runnerState.dataName = null;
+  runnerState.dataRows = null;
+  runnerRequests = [];
+  runnerChecked.clear();
+  runnerExpanded.clear();
+  $("#runner-results").innerHTML = "";
+  $("#runner-tree").innerHTML = "";
   if (runnerOpener) { runnerOpener.focus(); runnerOpener = null; }
 });
 
@@ -4822,7 +4934,7 @@ async function startRunner() {
     // Same core as manual Send; a failing pre-script still completes the
     // pipeline — the stop check lives here, never inside executeRequest.
     const { response, results } = await executeRequest(entry.req, entry.data);
-    entry.response = response;
+    entry.response = runnerResponseSnapshot(response);
     entry.results = results;
     entry.status = runnerFailed(entry) ? "failed" : "passed";
     // Data-driven testing expects failing rows to continue; the no-data
@@ -4885,6 +4997,11 @@ function runnerDetailHtml(entry) {
     <pre class="runner-body-preview"></pre>`;
 }
 
+function renderRunnerDetail(entry, detail) {
+  detail.innerHTML = runnerDetailHtml(entry);
+  detail.querySelector(".runner-body-preview").textContent = entry.response.body;
+}
+
 function renderRunnerResults() {
   const s = runnerState;
   const done = s.entries.filter((e) => e.status === "passed" || e.status === "failed").length;
@@ -4933,11 +5050,9 @@ function renderRunnerResults() {
   // Body previews are set via textContent — responses can contain markup.
   for (const [i, entry] of s.entries.entries()) {
     if (entry.status !== "passed" && entry.status !== "failed") continue;
+    if (!runnerExpanded.has(i)) continue;
     const detail = $(`#runner-results .runner-row[data-index="${i}"] .runner-detail`);
-    detail.innerHTML = runnerDetailHtml(entry);
-    detail.querySelector(".runner-body-preview").textContent = entry.response.error
-      ? entry.response.error
-      : entry.response.body + (entry.response.truncated ? "\n… (response truncated by size limit)" : "");
+    renderRunnerDetail(entry, detail);
   }
 }
 
@@ -5026,7 +5141,13 @@ $("#runner-results").addEventListener("click", (event) => {
   const open = detail.hidden;
   detail.hidden = !open;
   head.setAttribute("aria-expanded", String(open));
-  open ? runnerExpanded.add(index) : runnerExpanded.delete(index);
+  if (open) {
+    renderRunnerDetail(runnerState.entries[index], detail);
+    runnerExpanded.add(index);
+  } else {
+    detail.textContent = "";
+    runnerExpanded.delete(index);
+  }
 });
 
 function placeMenu(menu, x, y) {
@@ -5280,7 +5401,7 @@ $("#res-tabs").addEventListener("click", (event) => {
   // live in the outgoing pane) must close explicitly on a view change.
   closeResFind();
   activateTab("#res-tabs .tab", "#pretty, #raw, #preview, #res-headers, .tests", tab);
-  if (tab.dataset.tab === "preview") renderPreview();
+  renderActiveResponseView();
   syncResStage();
   syncJsonTools();
 });

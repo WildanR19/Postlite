@@ -2496,9 +2496,21 @@ textarea#body {
   background: var(--bg-2);
 }
 
-.jt-toggle:focus-visible {
+.jt-toggle:focus-visible,
+.jt-more:focus-visible {
   outline: none;
   box-shadow: var(--ring);
+}
+
+.jt-more {
+  padding: 2px 6px;
+  color: var(--dim);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.jt-more:hover {
+  background: var(--bg-2);
 }
 
 .jt-caret {
