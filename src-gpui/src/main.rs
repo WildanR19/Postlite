@@ -45,14 +45,7 @@ fn main() {
     let (path, writable) = match args.as_slice() {
         [] => {
             let original = workspace::default_workspace_path();
-            let owned = original.as_deref().and_then(|path| {
-                Some(
-                    path.parent()?
-                        .parent()?
-                        .join("app.postlite.gpui")
-                        .join("workspace.json"),
-                )
-            });
+            let owned = workspace::beta_workspace_path();
             let source = owned
                 .as_ref()
                 .filter(|path| path.is_file())

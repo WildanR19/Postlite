@@ -5,6 +5,13 @@ use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+/// The identity the shipped app uses. Tauri wrote its workspace, cookie jars, and keyring
+/// entries under exactly these names, so adopting them keeps existing users' data.
+pub const APP_IDENTIFIER: &str = "app.postlite.desktop";
+pub const APP_NAME: &str = "Postlite";
+/// The identity the beta builds used before the cutover.
+pub const BETA_IDENTIFIER: &str = "app.postlite.gpui";
+
 #[derive(Clone)]
 pub struct Document {
     pub settings: Value,
@@ -57,11 +64,11 @@ pub fn load(path: &Path) -> Result<Document, String> {
 }
 
 pub fn save_isolated(path: &Path, document: Document) -> Result<(), String> {
-    save(path, document, default_workspace_path().as_deref())
+    save(path, document)
         .map_err(|error| format!("Could not save workspace at {}: {error}", path.display()))
 }
 
-fn save(path: &Path, document: Document, read_only: Option<&Path>) -> io::Result<()> {
+fn save(path: &Path, document: Document) -> io::Result<()> {
     let file_name = path.file_name().ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -73,12 +80,6 @@ fn save(path: &Path, document: Document, read_only: Option<&Path>) -> io::Result
         .filter(|parent| !parent.as_os_str().is_empty());
     let directory = fs::canonicalize(parent.unwrap_or_else(|| Path::new(".")))?;
     let target = directory.join(file_name);
-    if is_tauri_profile(&target, read_only) {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "the Tauri workspace profile is read-only",
-        ));
-    }
 
     let (staging, file) = new_staging_file(&directory)?;
     let mut writer = BufWriter::new(file);
@@ -94,38 +95,24 @@ fn save(path: &Path, document: Document, read_only: Option<&Path>) -> io::Result
     result
 }
 
-fn is_tauri_profile(target: &Path, read_only: Option<&Path>) -> bool {
-    let Some(read_only) = read_only else {
-        return false;
-    };
-    let Some(data_dir) = read_only.parent() else {
-        return false;
-    };
-    let canonical_dir = fs::canonicalize(data_dir).unwrap_or_else(|_| data_dir.to_owned());
-    if target.starts_with(&canonical_dir) || target.starts_with(data_dir) {
-        return true;
-    }
-    fs::canonicalize(target).is_ok_and(|resolved| {
-        resolved.starts_with(&canonical_dir)
-            || fs::canonicalize(read_only).is_ok_and(|original| resolved == original)
-    })
-}
-
-/// A writable copy gets its own cookie directory and OS credential namespace. Use the same
-/// canonical parent and filename that workspace saves will replace.
+/// A writable copy gets its own cookie directory and OS credential namespace. The production
+/// workspace is the exception: it resolves to the directory and keyring identifier Tauri used,
+/// which is what lets existing cookies and saved secrets survive the cutover.
 pub(crate) fn session_profile(workspace: &Path) -> Option<(PathBuf, String)> {
-    isolated_session_profile(workspace, default_workspace_path().as_deref())
+    profile_for(workspace, default_workspace_path().as_deref())
 }
 
-fn isolated_session_profile(
-    workspace: &Path,
-    original: Option<&Path>,
-) -> Option<(PathBuf, String)> {
+fn profile_for(workspace: &Path, production: Option<&Path>) -> Option<(PathBuf, String)> {
     let workspace = std::path::absolute(workspace).ok()?;
     let file = absolute_profile_path(workspace.parent()?)?.join(workspace.file_name()?);
-    if is_tauri_profile(&file, original) {
-        return None;
+    let production = production.and_then(absolute_profile_path);
+    if production.as_deref() == Some(file.as_path()) {
+        return Some((file.parent()?.to_owned(), APP_IDENTIFIER.to_owned()));
     }
+    isolated_session_profile(&file)
+}
+
+fn isolated_session_profile(file: &Path) -> Option<(PathBuf, String)> {
     let digest = Sha256::digest(file.as_os_str().as_encoded_bytes());
     let name: String = digest[..16]
         .iter()
@@ -143,7 +130,7 @@ fn isolated_session_profile(
             }
         }
     }
-    Some((directory, format!("app.postlite.gpui.{name}")))
+    Some((directory, format!("{BETA_IDENTIFIER}.{name}")))
 }
 
 fn absolute_profile_path(path: &Path) -> Option<PathBuf> {
@@ -193,7 +180,15 @@ pub fn default_workspace_path() -> Option<PathBuf> {
     let data = absolute_env("XDG_DATA_HOME")
         .or_else(|| absolute_env("HOME").map(|home| home.join(".local").join("share")));
 
-    Some(data?.join("app.postlite.desktop").join("workspace.json"))
+    Some(data?.join(APP_IDENTIFIER).join("workspace.json"))
+}
+
+/// The beta profile's workspace file, next to the production one. Kept after the cutover so a
+/// reconciliation can adopt it and so nothing is ever deleted behind the user's back.
+pub fn beta_workspace_path() -> Option<PathBuf> {
+    let production = default_workspace_path()?;
+    let data = production.parent()?.parent()?;
+    Some(data.join(BETA_IDENTIFIER).join("workspace.json"))
 }
 
 impl Workspace {
@@ -652,58 +647,62 @@ mod tests {
     }
 
     #[test]
-    fn prevents_writes_inside_the_tauri_profile() {
+    fn production_profile_matches_the_tauri_layout() {
         let dir = TempDir::new();
-        let profile = dir.0.join("app.postlite.desktop");
-        fs::create_dir(&profile).unwrap();
-        let live = profile.join("workspace.json");
-        fs::write(&live, b"existing Tauri data").unwrap();
-
-        let document = Document::default();
-        assert!(save(&live, document.clone(), Some(&live)).is_err());
-        assert!(save(&profile.join("another.json"), document.clone(), Some(&live)).is_err());
-        #[cfg(unix)]
-        {
-            let alias = dir.0.join("alias");
-            std::os::unix::fs::symlink(&profile, &alias).unwrap();
-            assert!(save(&alias.join("workspace.json"), document.clone(), Some(&live)).is_err());
-            let alias = dir.0.join("workspace.json");
-            std::os::unix::fs::symlink(&live, &alias).unwrap();
-            assert!(save(&alias, document, Some(&live)).is_err());
-        }
-        assert_eq!(fs::read(&live).unwrap(), b"existing Tauri data");
-        assert_eq!(fs::read_dir(&profile).unwrap().count(), 1);
-    }
-
-    #[test]
-    fn session_storage_is_isolated_from_tauri_and_other_copies() {
-        let dir = TempDir::new();
-        let desktop = dir.0.join("app.postlite.desktop");
+        let desktop = dir.0.join(APP_IDENTIFIER);
         fs::create_dir(&desktop).unwrap();
         let live = desktop.join("workspace.json");
         fs::write(&live, b"{}").unwrap();
-        let first = dir.0.join("copy.json");
-        let second = dir.0.join("other.json");
-        let session = |path: &Path| isolated_session_profile(path, Some(&live));
 
-        let first_session = session(&first).unwrap();
-        let second_session = session(&second).unwrap();
-        assert_ne!(first_session.0, second_session.0);
-        assert_ne!(first_session.1, second_session.1);
-        assert!(session(&live).is_none());
-        assert!(session(&desktop.join("other.json")).is_none());
-        assert!(!first_session.0.exists());
+        assert_eq!(
+            profile_for(&live, Some(&live)),
+            Some((
+                fs::canonicalize(&desktop).unwrap(),
+                APP_IDENTIFIER.to_owned()
+            ))
+        );
+    }
 
-        fs::write(&first, b"{}").unwrap();
-        assert_eq!(session(&first), Some(first_session.clone()));
-        #[cfg(unix)]
-        {
-            let alias = dir.0.join("live-alias.json");
-            std::os::unix::fs::symlink(&live, &alias).unwrap();
-            assert!(session(&alias).is_none());
-            std::os::unix::fs::symlink(&desktop, &first_session.0).unwrap();
-            assert!(session(&first).is_none());
-        }
+    #[test]
+    fn isolated_copies_keep_their_own_profile() {
+        let dir = TempDir::new();
+        let desktop = dir.0.join(APP_IDENTIFIER);
+        fs::create_dir(&desktop).unwrap();
+        let live = desktop.join("workspace.json");
+        fs::write(&live, b"{}").unwrap();
+        let outside = dir.0.join("copy.json");
+        let inside = desktop.join("other.json");
+
+        let production = profile_for(&live, Some(&live)).unwrap();
+        let first = profile_for(&outside, Some(&live)).unwrap();
+        let second = profile_for(&inside, Some(&live)).unwrap();
+
+        assert_ne!(first.0, production.0);
+        assert_ne!(first.1, production.1);
+        assert_ne!(second.0, production.0);
+        assert_ne!(second.1, production.1);
+        assert_ne!(first.0, second.0);
+        assert!(!first.0.exists());
+    }
+
+    #[test]
+    fn production_workspace_is_writable() {
+        let dir = TempDir::new();
+        let desktop = dir.0.join(APP_IDENTIFIER);
+        fs::create_dir(&desktop).unwrap();
+        let live = desktop.join("workspace.json");
+        fs::write(
+            &live,
+            br#"{"version":1,"workspaces":[{"id":"default","name":"Before"}]}"#,
+        )
+        .unwrap();
+
+        let mut document = load(&live).unwrap();
+        document.workspaces[0].name = "Cutover".to_owned();
+        save_isolated(&live, document).unwrap();
+
+        let saved: Value = serde_json::from_slice(&fs::read(&live).unwrap()).unwrap();
+        assert_eq!(saved["workspaces"][0]["name"], "Cutover");
     }
 
     #[test]
