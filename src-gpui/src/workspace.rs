@@ -255,14 +255,8 @@ pub fn reconcile_beta_profile(production: &Path, beta: &Path) -> Result<Reconcil
     Ok(Reconciliation::Adopted)
 }
 
-/// Replace `target` with the contents of `source` through a staging file and a rename, so a crash
-/// can never leave a half-written workspace behind.
-fn replace_with_copy(source: &Path, target: &Path) -> Result<(), String> {
-    let bytes = fs::read(source)
-        .map_err(|error| format!("Could not read {}: {error}", source.display()))?;
-    replace_with_bytes(&bytes, target)
-}
-
+/// Replace `target` with `bytes` through a staging file and a rename, so a crash can never leave a
+/// half-written workspace behind.
 fn replace_with_bytes(bytes: &[u8], target: &Path) -> Result<(), String> {
     let parent = target.parent().unwrap_or_else(|| Path::new("."));
     fs::create_dir_all(parent)
