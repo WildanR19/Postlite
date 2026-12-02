@@ -1,6 +1,6 @@
 # Postlite desktop app (GPUI)
 
-The GPUI workbench opens legacy and current Postlite workspaces. It supports nested collections, request and environment tabs, environment binding, collection and folder variables, request editing, history, saved examples, Postman import and export, cURL import and copy, and workspace backup and restore. Both desktop apps send through the same Rust HTTP engine and share the cookie jar, proxy credential store, and OAuth token exchange. The four appearance presets use the original palettes, and the native workbench supports dark, light, and system themes, the eight accents, and stacked and side-by-side panels.
+The GPUI workbench opens legacy and current Postlite workspaces. It supports nested collections, request and environment tabs, environment binding, collection and folder variables, request editing, history, saved examples, Postman import and export, cURL import and copy, and workspace backup and restore. Pre-request and test scripts run in an embedded QuickJS runtime with `pm` variables, environments, collection variables, and `pm.test` assertions, and the collection runner drives data files, delays, stop-on-failure, and JSON/JUnit reports. Both desktop apps send through the same Rust HTTP engine and share the cookie jar, proxy credential store, and OAuth token exchange. The four appearance presets use the original palettes, and the native workbench supports dark, light, and system themes, the eight accents, and stacked and side-by-side panels.
 
 ## Install
 
@@ -141,4 +141,4 @@ In a separate five-run comparison of the GPUI builds before and after adding ses
 
 The response viewer renders up to 512 KiB of text. The toolbar can copy or save the full captured body, subject to the request's response-size limit. Preview displays formatted static HTML up to 256 KiB. Open Raw for complex documents or use Save to open a PDF in a PDF viewer.
 
-This comparison covers startup with a saved collection, environment, and open request. Script execution, the collection runner, inline PDF previews, alternate import formats, code targets beyond cURL, installer verification, and visual matching for controls and secondary screens remain in the [parity design](../docs/superpowers/specs/2026-11-26-gpui-parity-design.md).
+This comparison covers startup with a saved collection, environment, and open request. Inline PDF previews, code targets beyond cURL, installer verification, and visual matching for controls and secondary screens remain in the [parity design](../docs/superpowers/specs/2026-11-26-gpui-parity-design.md).
