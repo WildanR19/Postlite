@@ -203,8 +203,12 @@ pub enum Reconciliation {
 
 /// Adopt the beta profile once, at cutover. The newer `workspace.json` wins by modification time;
 /// the displaced production file is kept beside it as `workspace.json.bak` and the beta file is
-/// left in place, so neither file is ever discarded. A second run is a no-op because the adopted
-/// copy is newer than the beta source.
+/// left in place, so neither file is ever discarded.
+///
+/// A beta copy whose bytes already match production is never "adopted", whatever its clock says.
+/// That is what keeps the step idempotent when the beta file carries a future mtime (clock skew,
+/// or an mtime-preserving copy): without it, every launch would overwrite the backup that holds
+/// the only remaining copy of the previous workspace.
 pub fn reconcile_beta_profile(production: &Path, beta: &Path) -> Result<Reconciliation, String> {
     let beta_modified = match fs::metadata(beta) {
         Ok(metadata) => metadata.modified().ok(),
@@ -218,13 +222,18 @@ pub fn reconcile_beta_profile(production: &Path, beta: &Path) -> Result<Reconcil
             ));
         }
     };
+    let incoming = fs::read(beta).map_err(|error| {
+        format!(
+            "Could not read the beta workspace at {}: {error}",
+            beta.display()
+        )
+    })?;
     let production_metadata = fs::metadata(production).ok();
     let Some(production_metadata) = production_metadata else {
-        replace_with_copy(beta, production)?;
+        replace_with_bytes(&incoming, production)?;
         return Ok(Reconciliation::Seeded);
     };
-    let production_modified = production_metadata.modified().ok();
-    if beta_modified <= production_modified {
+    if beta_modified <= production_metadata.modified().ok() {
         return Ok(Reconciliation::Unchanged);
     }
     let previous = fs::read(production).map_err(|error| {
@@ -233,21 +242,28 @@ pub fn reconcile_beta_profile(production: &Path, beta: &Path) -> Result<Reconcil
             production.display()
         )
     })?;
-    fs::write(production.with_extension("json.bak"), previous).map_err(|error| {
+    if previous == incoming {
+        return Ok(Reconciliation::Unchanged);
+    }
+    replace_with_bytes(&previous, &production.with_extension("json.bak")).map_err(|error| {
         format!(
             "Could not back up the production workspace at {}: {error}",
             production.display()
         )
     })?;
-    replace_with_copy(beta, production)?;
+    replace_with_bytes(&incoming, production)?;
     Ok(Reconciliation::Adopted)
 }
 
-/// Replace `target` with a copy of `source` through a staging file and a rename, so a crash can
-/// never leave a half-written workspace behind.
+/// Replace `target` with the contents of `source` through a staging file and a rename, so a crash
+/// can never leave a half-written workspace behind.
 fn replace_with_copy(source: &Path, target: &Path) -> Result<(), String> {
     let bytes = fs::read(source)
         .map_err(|error| format!("Could not read {}: {error}", source.display()))?;
+    replace_with_bytes(&bytes, target)
+}
+
+fn replace_with_bytes(bytes: &[u8], target: &Path) -> Result<(), String> {
     let parent = target.parent().unwrap_or_else(|| Path::new("."));
     fs::create_dir_all(parent)
         .map_err(|error| format!("Could not create {}: {error}", parent.display()))?;
@@ -255,7 +271,7 @@ fn replace_with_copy(source: &Path, target: &Path) -> Result<(), String> {
         .map_err(|error| format!("Could not resolve {}: {error}", parent.display()))?;
     let (staging, mut file) = new_staging_file(&directory)
         .map_err(|error| format!("Could not stage {}: {error}", target.display()))?;
-    let written = file.write_all(&bytes).and_then(|_| file.sync_all());
+    let written = file.write_all(bytes).and_then(|_| file.sync_all());
     drop(file);
     let result = written
         .map_err(|error| format!("Could not stage {}: {error}", target.display()))
@@ -832,6 +848,61 @@ mod tests {
         assert!(!production.exists());
     }
 
+    #[test]
+    fn a_future_dated_beta_never_overwrites_the_backup() {
+        let dir = TempDir::new();
+        let production = dir.0.join(APP_IDENTIFIER).join("workspace.json");
+        let beta = dir.0.join(BETA_IDENTIFIER).join("workspace.json");
+        write_file(&production, br#"{"workspaces":[{"name":"Tauri"}]}"#);
+        write_file(&beta, br#"{"workspaces":[{"name":"Beta"}]}"#);
+        set_modified(&production, 120);
+        set_modified_from_now(&beta, 3600);
+
+        assert_eq!(
+            reconcile_beta_profile(&production, &beta),
+            Ok(Reconciliation::Adopted)
+        );
+        assert_eq!(
+            fs::read(&production).unwrap(),
+            br#"{"workspaces":[{"name":"Beta"}]}"#
+        );
+        assert_eq!(
+            fs::read(production.with_extension("json.bak")).unwrap(),
+            br#"{"workspaces":[{"name":"Tauri"}]}"#
+        );
+
+        // The beta is still "newer" by clock, but its bytes already match production.
+        assert_eq!(
+            reconcile_beta_profile(&production, &beta),
+            Ok(Reconciliation::Unchanged)
+        );
+        assert_eq!(
+            fs::read(production.with_extension("json.bak")).unwrap(),
+            br#"{"workspaces":[{"name":"Tauri"}]}"#
+        );
+    }
+
+    #[test]
+    fn equal_modification_times_keep_the_production_file() {
+        let dir = TempDir::new();
+        let production = dir.0.join(APP_IDENTIFIER).join("workspace.json");
+        let beta = dir.0.join(BETA_IDENTIFIER).join("workspace.json");
+        write_file(&production, br#"{"workspaces":[{"name":"Tauri"}]}"#);
+        write_file(&beta, br#"{"workspaces":[{"name":"Beta"}]}"#);
+        let same = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
+        set_modified_to(&production, same);
+        set_modified_to(&beta, same);
+
+        assert_eq!(
+            reconcile_beta_profile(&production, &beta),
+            Ok(Reconciliation::Unchanged)
+        );
+        assert_eq!(
+            fs::read(&production).unwrap(),
+            br#"{"workspaces":[{"name":"Tauri"}]}"#
+        );
+    }
+
     fn write_file(path: &Path, contents: &[u8]) {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, contents).unwrap();
@@ -839,12 +910,45 @@ mod tests {
 
     fn set_modified(path: &Path, seconds_ago: u64) {
         let time = std::time::SystemTime::now() - std::time::Duration::from_secs(seconds_ago);
+        set_modified_to(path, time);
+    }
+
+    fn set_modified_from_now(path: &Path, offset_seconds: i64) {
+        let now = std::time::SystemTime::now();
+        let time = if offset_seconds >= 0 {
+            now + std::time::Duration::from_secs(offset_seconds as u64)
+        } else {
+            now - std::time::Duration::from_secs(offset_seconds.unsigned_abs())
+        };
+        set_modified_to(path, time);
+    }
+
+    fn set_modified_to(path: &Path, time: std::time::SystemTime) {
         fs::File::options()
             .write(true)
             .open(path)
             .unwrap()
             .set_modified(time)
             .unwrap();
+    }
+
+    #[test]
+    fn beta_path_is_a_sibling_of_the_production_path() {
+        let (Some(production), Some(beta)) = (default_workspace_path(), beta_workspace_path())
+        else {
+            // No app-data directory in this environment; nothing to compare.
+            return;
+        };
+        assert_eq!(
+            production.parent().unwrap().file_name().unwrap(),
+            APP_IDENTIFIER
+        );
+        assert_eq!(beta.parent().unwrap().file_name().unwrap(), BETA_IDENTIFIER);
+        assert_eq!(
+            beta.parent().unwrap().parent(),
+            production.parent().unwrap().parent()
+        );
+        assert_eq!(beta.file_name().unwrap(), "workspace.json");
     }
 
     #[test]

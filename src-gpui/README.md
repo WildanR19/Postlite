@@ -1,4 +1,4 @@
-# Postlite GPUI desktop port
+# Postlite desktop app (GPUI)
 
 The GPUI workbench opens legacy and current Postlite workspaces. It supports nested collections, request and environment tabs, environment binding, collection and folder variables, request editing, history, saved examples, Postman import and export, cURL import and copy, and workspace backup and restore. Both desktop apps send through the same Rust HTTP engine and share the cookie jar, proxy credential store, and OAuth token exchange. The four appearance presets use the original palettes, and the native workbench supports dark, light, and system themes, the eight accents, and stacked and side-by-side panels.
 
@@ -91,7 +91,7 @@ To try a build without installing it:
 ./src-gpui/target/release/postlite
 ```
 
-The app uses the production workspace in the OS app-data directory under `app.postlite.desktop` — the file the Tauri build wrote — so cookies and saved secrets carry over. On first launch it adopts a newer `app.postlite.gpui` workspace when one exists, keeping the displaced file as `workspace.json.bak`. To open a specific fixture or use a writable copy at a chosen location, pass one of these flags.
+The app uses the production workspace in the OS app-data directory under `app.postlite.desktop` — the file the Tauri build wrote — so cookies and saved secrets saved by the Tauri build carry over. Credentials saved by an earlier GPUI beta stay in the beta profile and are not migrated. On first launch it adopts a newer `app.postlite.gpui` workspace when one exists, keeping the displaced file as `workspace.json.bak`. To open a specific fixture or use a writable copy at a chosen location, pass one of these flags.
 
 ```sh
 ./src-gpui/target/release/postlite --workspace /path/to/workspace.json
@@ -106,7 +106,7 @@ Open **Cookies** in the request toolbar to inspect, copy, or delete cookies for 
 
 Select **OAuth 2.0** in a request's Auth tab, or configure it by right-clicking a collection or folder. An inheriting request uses the nearest parent with explicit auth. Choose **Get token** for client credentials or **Authorize** for authorization code with PKCE. You can paste a redirect URL or code if the browser callback cannot reach the loopback listener.
 
-A writable workspace stores eligible cookies and credentials in an encrypted side directory with keys in the OS credential store. The production workspace uses the same directory and keyring entry as the Tauri build, so cookies, proxy passwords, and OAuth client secrets carry over; every other copy gets its own namespace. Read-only runs keep their session data in memory.
+A writable workspace stores eligible cookies and credentials in an encrypted side directory with keys in the OS credential store. The production workspace uses the same directory and keyring entry as the Tauri build, so cookies, proxy passwords, and OAuth client secrets saved by the Tauri build carry over; every other copy — including anything saved by an earlier GPUI beta — gets its own namespace. Read-only runs keep their session data in memory.
 
 ## Verification and performance
 

@@ -57,7 +57,7 @@ Architecture: amd64
 Maintainer: postlite contributors
 Section: devel
 Priority: optional
-Depends: libc6, libssl3, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libfontconfig1, libvulkan1
+Depends: libc6, libssl3, libx11-6, libx11-xcb1, libxcb1, libxcb-render0, libxcb-shape0, libxcb-xfixes0, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libfontconfig1, libvulkan1
 Description: Lightweight desktop HTTP client
  Postlite sends and inspects HTTP API requests, organizes them into collections,
  and stores everything in a single JSON workspace file.
@@ -102,6 +102,12 @@ install -Dm644 "$ICON" "$APPDIR/usr/share/icons/hicolor/128x128/apps/$APP_ID.png
 install -Dm644 "$STAGE/usr/share/applications/$APP_ID.desktop" "$APPDIR/$APP_ID.desktop"
 cp "$ICON" "$APPDIR/$APP_ID.png"
 ln -sf "$APP_ID.png" "$APPDIR/.DirIcon"
+# The AppImage runtime executes AppRun at the image root; without it the image is not launchable.
+cat >"$APPDIR/AppRun" <<APPRUN
+#!/bin/sh
+exec "\$APPDIR/usr/bin/$NAME" "\$@"
+APPRUN
+chmod +x "$APPDIR/AppRun"
 
 APPIMAGETOOL=${APPIMAGETOOL:-appimagetool}
 APPIMAGE="$OUT_DIR/${NAME}_${VERSION}_amd64.AppImage"

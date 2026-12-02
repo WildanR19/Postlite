@@ -25,13 +25,13 @@ Unicode true
 
 !define PRODUCT_NAME "postlite"
 !define PRODUCT_DISPLAY "Postlite"
-!define BUNDLEID "app.postlite.desktop"
-!define UNINST_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\${BUNDLEID}"
+; Tauri's NSIS template registers under the product name, not the bundle id. Reusing that key is
+; what makes this an in-place upgrade: the previous entry is replaced instead of duplicated.
+!define UNINST_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\${PRODUCT_NAME}"
 
 Name "${PRODUCT_DISPLAY}"
 OutFile "${OUTFILE}"
 InstallDir "$LOCALAPPDATA\${PRODUCT_NAME}"
-InstallDirRegKey HKCU "${UNINST_KEY}" "InstallLocation"
 RequestExecutionLevel user
 SetCompressor /SOLID lzma
 SetShellVarContext current
@@ -51,14 +51,30 @@ VIAddVersionKey "LegalCopyright" "MIT License"
 !insertmacro MUI_UNPAGE_INSTFILES
 !insertmacro MUI_LANGUAGE "English"
 
+; Reuse the previous install directory, so an upgrade replaces the build in place even when the
+; user picked somewhere other than the default. The registry value is quoted.
+Function .onInit
+  ReadRegStr $R0 HKCU "${UNINST_KEY}" "InstallLocation"
+  StrCmp $R0 "" done
+  StrCpy $R1 $R0 1
+  StrCmp $R1 "$\"" 0 unquoted
+  StrLen $R2 $R0
+  IntOp $R2 $R2 - 2
+  StrCpy $R3 $R0 $R2 1
+  StrCpy $INSTDIR $R3
+  Goto done
+  unquoted:
+  StrCpy $INSTDIR $R0
+  done:
+FunctionEnd
+
 Section "Install"
   ; A previous build in the same directory is uninstalled first, silently, so the upgrade
-  ; replaces it rather than stacking a second copy.
-  ReadRegStr $R0 HKCU "${UNINST_KEY}" "UninstallString"
-  StrCmp $R0 "" no_previous
-  ReadRegStr $R1 HKCU "${UNINST_KEY}" "InstallLocation"
-  StrCmp $R1 $INSTDIR 0 no_previous
-  ExecWait '$R0 /S _?=$INSTDIR'
+  ; replaces it rather than stacking a second copy. Both the Tauri installer and this one leave
+  ; `uninstall.exe` beside the binary, so the file itself is the reliable signal; the registry
+  ; entry can be stale or point at a different directory the user chose.
+  IfFileExists "$INSTDIR\uninstall.exe" 0 no_previous
+  ExecWait '"$INSTDIR\uninstall.exe" /S _?=$INSTDIR'
   no_previous:
 
   SetOutPath "$INSTDIR"
@@ -71,10 +87,10 @@ Section "Install"
 
   WriteRegStr HKCU "${UNINST_KEY}" "DisplayName" "${PRODUCT_DISPLAY}"
   WriteRegStr HKCU "${UNINST_KEY}" "DisplayVersion" "${PRODUCT_VERSION}"
-  WriteRegStr HKCU "${UNINST_KEY}" "DisplayIcon" "$INSTDIR\${PRODUCT_NAME}.exe"
-  WriteRegStr HKCU "${UNINST_KEY}" "InstallLocation" "$INSTDIR"
+  WriteRegStr HKCU "${UNINST_KEY}" "DisplayIcon" "$\"$INSTDIR\${PRODUCT_NAME}.exe$\""
+  WriteRegStr HKCU "${UNINST_KEY}" "InstallLocation" "$\"$INSTDIR$\""
   WriteRegStr HKCU "${UNINST_KEY}" "Publisher" "Postlite"
-  WriteRegStr HKCU "${UNINST_KEY}" "UninstallString" "$INSTDIR\uninstall.exe"
+  WriteRegStr HKCU "${UNINST_KEY}" "UninstallString" "$\"$INSTDIR\uninstall.exe$\""
   WriteRegDWORD HKCU "${UNINST_KEY}" "NoModify" 1
   WriteRegDWORD HKCU "${UNINST_KEY}" "NoRepair" 1
 SectionEnd

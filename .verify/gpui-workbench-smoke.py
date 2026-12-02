@@ -90,7 +90,7 @@ with http.server.ThreadingHTTPServer(("127.0.0.1",0),Echo) as server:
         try:
             for _ in range(200):
                 try:
-                    wid=xdo("search","--onlyvisible","--all","--pid",app.pid,"--name","^Postlite GPUI$").splitlines()[0]
+                    wid=xdo("search","--onlyvisible","--all","--pid",app.pid,"--name","^Postlite$").splitlines()[0]
                     break
                 except subprocess.CalledProcessError:
                     if app.poll() is not None:

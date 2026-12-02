@@ -189,6 +189,15 @@ cargo tauri build
 
 The UI is a static folder embedded at build time. Edits to `ui/` need a rebuild before they show up in the packaged app.
 
+The GPUI build has no webview and no static assets:
+
+```sh
+cargo build --release --locked --manifest-path src-gpui/Cargo.toml
+# -> src-gpui/target/release/postlite(.exe)
+
+sh scripts/install-gpui.sh   # Linux: install to ~/.local with a menu entry
+```
+
 ### Native GPUI build
 
 `src-gpui/` holds the native desktop app built with GPUI, which starts faster and uses less memory than the Tauri build. Release downloads are built from it. Building it yourself needs its own toolchain and libraries for Linux, macOS, and Windows — see [src-gpui/README.md](src-gpui/README.md#install).

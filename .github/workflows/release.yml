@@ -78,6 +78,9 @@ jobs:
   # download without changing any link.
   gpui:
     needs: tauri
+    # The GPUI build is the product now, so publish it even when the Tauri leg fails, and create
+    # the release here if the Tauri job never got that far.
+    if: always() && !cancelled()
     timeout-minutes: 45
     strategy:
       fail-fast: false
@@ -140,4 +143,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           VER=$(awk -F'"' '/^version = /{print $2; exit}' src-gpui/Cargo.toml)
+          if ! gh release view "v${VER}" >/dev/null 2>&1; then
+            gh release create "v${VER}" --title "Postlite v${VER}" --notes "Postlite v${VER}"
+          fi
           gh release upload "v${VER}" dist/* --clobber

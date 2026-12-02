@@ -158,7 +158,7 @@ def main():
     if not os.environ.get("DISPLAY"):
         parser.error("an X11 display is required")
 
-    targets = [(args.tauri.resolve(), "Postlite"), (args.gpui.resolve(), "Postlite GPUI")]
+    targets = [(args.tauri.resolve(), "Postlite"), (args.gpui.resolve(), "Postlite")]
     samples = {title: [] for _, title in targets}
     probe = X11PaintProbe()
     try:
