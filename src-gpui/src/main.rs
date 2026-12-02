@@ -2,6 +2,7 @@
 
 mod appearance;
 mod backup;
+mod codegen;
 mod curl;
 mod find;
 mod history;
