@@ -354,7 +354,7 @@ pub fn import_environments(document: &Value) -> Import {
         if !value.is_object() {
             continue;
         }
-        let mut variables = if value["variables"].is_array() {
+        let variables = if value["variables"].is_array() {
             hoppscotch_rows(&value["variables"])
         } else {
             let mut flattened = Vec::new();
