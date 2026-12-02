@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::http;
 use crate::scripts::TestResult;
@@ -197,6 +197,152 @@ pub fn finish_reason(stop_requested: bool, failed: bool) -> &'static str {
     }
 }
 
+pub struct RunSummary<'a> {
+    pub collection: Option<&'a str>,
+    pub data_file: Option<&'a str>,
+    pub delay_ms: u32,
+    pub end_reason: &'a str,
+    pub entries: &'a [RunnerEntry],
+}
+
+fn status_label(status: RunnerStatus) -> &'static str {
+    match status {
+        RunnerStatus::Pending => "pending",
+        RunnerStatus::Running => "running",
+        RunnerStatus::Passed => "passed",
+        RunnerStatus::Failed => "failed",
+        RunnerStatus::Skipped => "skipped",
+    }
+}
+
+fn escape_xml(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+pub fn runner_report(summary: RunSummary<'_>) -> Value {
+    let entries = summary
+        .entries
+        .iter()
+        .map(|entry| {
+            let response = entry.response.as_ref();
+            json!({
+                "iteration": entry.iteration,
+                "request": entry.request["name"].as_str().unwrap_or_default(),
+                "method": entry.request["method"].as_str().unwrap_or_default(),
+                "url": entry.request["url"].as_str().unwrap_or_default(),
+                "status": status_label(entry.status),
+                "httpStatus": response
+                    .map(|value| json!(value.wire.status))
+                    .unwrap_or(Value::Null),
+                "error": response
+                    .and_then(|value| value.wire.error.as_ref())
+                    .map(|error| json!(error))
+                    .unwrap_or(Value::Null),
+                "elapsedMs": response.map(|value| value.wire.elapsed_ms as u64).unwrap_or(0),
+                "tests": entry.results.iter().map(|result| json!({
+                    "name": result.name,
+                    "passed": result.passed,
+                    "message": if result.passed { Value::Null } else {
+                        json!(result.message.as_deref().unwrap_or_default())
+                    },
+                })).collect::<Vec<_>>(),
+            })
+        })
+        .collect::<Vec<_>>();
+    json!({
+        "kind": "postlite.runner-report",
+        "version": 1,
+        "exportedAt": chrono::Utc::now().to_rfc3339(),
+        "collection": summary.collection,
+        "dataFile": summary.data_file,
+        "delayMs": summary.delay_ms,
+        "endReason": summary.end_reason,
+        "entries": entries,
+    })
+}
+
+pub fn junit_xml(summary: RunSummary<'_>) -> String {
+    let mut suites = Vec::new();
+    let mut all_tests = 0usize;
+    let mut all_failures = 0usize;
+    for entry in summary.entries {
+        let name = entry.request["name"].as_str().unwrap_or_default();
+        let suite_name = match entry.iteration {
+            Some(iteration) => format!("{iteration} · {name}"),
+            None => name.to_owned(),
+        };
+        let mut cases = Vec::new();
+        let mut failures = 0usize;
+        if let Some(error) = entry
+            .response
+            .as_ref()
+            .and_then(|value| value.wire.error.as_ref())
+        {
+            let message = escape_xml(error);
+            cases.push(format!(
+                "<testcase name=\"transport\"><failure message=\"{message}\">{message}</failure></testcase>"
+            ));
+            failures += 1;
+        } else if entry
+            .response
+            .as_ref()
+            .is_some_and(|value| value.wire.status >= 500)
+        {
+            let response = entry.response.as_ref().unwrap();
+            let message = format!("HTTP {}{}", response.wire.status, {
+                let text = &response.wire.status_text;
+                if text.is_empty() {
+                    String::new()
+                } else {
+                    format!(" {text}")
+                }
+            });
+            let message = escape_xml(&message);
+            cases.push(format!(
+                "<testcase name=\"http_status\"><failure message=\"{message}\">{message}</failure></testcase>"
+            ));
+            failures += 1;
+        }
+        for result in &entry.results {
+            let case_name = escape_xml(&result.name);
+            if result.passed {
+                cases.push(format!("<testcase name=\"{case_name}\" />"));
+            } else {
+                let message = escape_xml(result.message.as_deref().unwrap_or_default());
+                cases.push(format!(
+                    "<testcase name=\"{case_name}\"><failure message=\"{message}\">{message}</failure></testcase>"
+                ));
+                failures += 1;
+            }
+        }
+        if entry.status == RunnerStatus::Skipped {
+            cases.push("<testcase name=\"skipped\"><skipped /></testcase>".to_owned());
+        }
+        let elapsed = entry
+            .response
+            .as_ref()
+            .map(|value| value.wire.elapsed_ms as f64 / 1000.0)
+            .unwrap_or(0.0);
+        all_tests += cases.len();
+        all_failures += failures;
+        suites.push(format!(
+            "<testsuite name=\"{}\" tests=\"{}\" failures=\"{}\" time=\"{:.3}\">\n{}\n</testsuite>",
+            escape_xml(&suite_name),
+            cases.len(),
+            failures,
+            elapsed,
+            cases.join("\n")
+        ));
+    }
+    format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<testsuites name=\"postlite run\" tests=\"{all_tests}\" failures=\"{all_failures}\">\n{}\n</testsuites>",
+        suites.join("\n")
+    )
+}
+
 #[cfg(test)]
 mod runner_tests {
     use super::*;
@@ -354,5 +500,116 @@ mod runner_tests {
             message: None,
         });
         assert!(entry_failed(&pass_404));
+    }
+
+    #[test]
+    fn runner_report_matches_v1_shape() {
+        let entry = RunnerEntry {
+            request: json!({"name": "Login", "method": "POST", "url": "https://a.test"}),
+            data: None,
+            iteration: None,
+            status: RunnerStatus::Passed,
+            response: Some(response(200, None, false)),
+            results: vec![
+                TestResult {
+                    name: "ok".into(),
+                    passed: true,
+                    message: None,
+                },
+                TestResult {
+                    name: "bad".into(),
+                    passed: false,
+                    message: Some("nope".into()),
+                },
+            ],
+        };
+        let summary = RunSummary {
+            collection: Some("API"),
+            data_file: None,
+            delay_ms: 0,
+            end_reason: "done",
+            entries: &[entry],
+        };
+        let report = runner_report(summary);
+        assert_eq!(report["kind"], "postlite.runner-report");
+        assert_eq!(report["version"], 1);
+        assert_eq!(report["collection"], "API");
+        assert!(report["dataFile"].is_null());
+        assert_eq!(report["endReason"], "done");
+        let saved = &report["entries"][0];
+        let keys = saved
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            keys,
+            vec![
+                "iteration",
+                "request",
+                "method",
+                "url",
+                "status",
+                "httpStatus",
+                "error",
+                "elapsedMs",
+                "tests"
+            ]
+        );
+        assert!(saved["iteration"].is_null());
+        assert_eq!(saved["request"], "Login");
+        assert_eq!(saved["httpStatus"], 200);
+        assert_eq!(
+            saved["tests"][0],
+            json!({"name": "ok", "passed": true, "message": null})
+        );
+        assert_eq!(
+            saved["tests"][1],
+            json!({"name": "bad", "passed": false, "message": "nope"})
+        );
+    }
+
+    #[test]
+    fn junit_marks_skipped_entries_and_escapes_text() {
+        let plain = RunnerEntry {
+            request: json!({"name": "A&B <x>", "method": "GET", "url": "https://a.test"}),
+            data: None,
+            iteration: None,
+            status: RunnerStatus::Failed,
+            response: Some(response(200, Some("boom <bad>"), false)),
+            results: Vec::new(),
+        };
+        let server = RunnerEntry {
+            request: json!({"name": "Five", "method": "GET", "url": "https://a.test"}),
+            data: Some(BTreeMap::new()),
+            iteration: Some(2),
+            status: RunnerStatus::Failed,
+            response: Some(response(500, None, false)),
+            results: Vec::new(),
+        };
+        let skipped = RunnerEntry {
+            request: json!({"name": "Later", "method": "GET", "url": "https://a.test"}),
+            data: None,
+            iteration: None,
+            status: RunnerStatus::Skipped,
+            response: None,
+            results: Vec::new(),
+        };
+        let entries = vec![plain, server, skipped];
+        let xml = junit_xml(RunSummary {
+            collection: None,
+            data_file: None,
+            delay_ms: 0,
+            end_reason: "failed",
+            entries: &entries,
+        });
+        assert!(xml.starts_with("<?xml version=\"1.0\" encoding=\"UTF-8\"?>"));
+        assert!(xml.contains("<testsuites name=\"postlite run\""));
+        assert!(xml.contains("name=\"A&amp;B &lt;x&gt;\""));
+        assert!(xml.contains("message=\"boom &lt;bad&gt;\""));
+        assert!(xml.contains("name=\"http_status\""));
+        assert!(xml.contains("2 · Five"));
+        assert!(xml.contains("<testcase name=\"skipped\"><skipped /></testcase>"));
     }
 }
