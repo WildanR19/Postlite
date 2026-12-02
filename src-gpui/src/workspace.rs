@@ -191,6 +191,84 @@ pub fn beta_workspace_path() -> Option<PathBuf> {
     Some(data.join(BETA_IDENTIFIER).join("workspace.json"))
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Reconciliation {
+    /// The beta profile is absent or not newer, so nothing was written.
+    Unchanged,
+    /// The beta profile was newer: it replaced the production file, which is now `.bak`.
+    Adopted,
+    /// There was no production file: the beta profile seeded it.
+    Seeded,
+}
+
+/// Adopt the beta profile once, at cutover. The newer `workspace.json` wins by modification time;
+/// the displaced production file is kept beside it as `workspace.json.bak` and the beta file is
+/// left in place, so neither file is ever discarded. A second run is a no-op because the adopted
+/// copy is newer than the beta source.
+pub fn reconcile_beta_profile(production: &Path, beta: &Path) -> Result<Reconciliation, String> {
+    let beta_modified = match fs::metadata(beta) {
+        Ok(metadata) => metadata.modified().ok(),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return Ok(Reconciliation::Unchanged);
+        }
+        Err(error) => {
+            return Err(format!(
+                "Could not inspect the beta workspace at {}: {error}",
+                beta.display()
+            ));
+        }
+    };
+    let production_metadata = fs::metadata(production).ok();
+    let Some(production_metadata) = production_metadata else {
+        replace_with_copy(beta, production)?;
+        return Ok(Reconciliation::Seeded);
+    };
+    let production_modified = production_metadata.modified().ok();
+    if beta_modified <= production_modified {
+        return Ok(Reconciliation::Unchanged);
+    }
+    let previous = fs::read(production).map_err(|error| {
+        format!(
+            "Could not read the production workspace at {}: {error}",
+            production.display()
+        )
+    })?;
+    fs::write(production.with_extension("json.bak"), previous).map_err(|error| {
+        format!(
+            "Could not back up the production workspace at {}: {error}",
+            production.display()
+        )
+    })?;
+    replace_with_copy(beta, production)?;
+    Ok(Reconciliation::Adopted)
+}
+
+/// Replace `target` with a copy of `source` through a staging file and a rename, so a crash can
+/// never leave a half-written workspace behind.
+fn replace_with_copy(source: &Path, target: &Path) -> Result<(), String> {
+    let bytes = fs::read(source)
+        .map_err(|error| format!("Could not read {}: {error}", source.display()))?;
+    let parent = target.parent().unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(parent)
+        .map_err(|error| format!("Could not create {}: {error}", parent.display()))?;
+    let directory = fs::canonicalize(parent)
+        .map_err(|error| format!("Could not resolve {}: {error}", parent.display()))?;
+    let (staging, mut file) = new_staging_file(&directory)
+        .map_err(|error| format!("Could not stage {}: {error}", target.display()))?;
+    let written = file.write_all(&bytes).and_then(|_| file.sync_all());
+    drop(file);
+    let result = written
+        .map_err(|error| format!("Could not stage {}: {error}", target.display()))
+        .and_then(|_| {
+            fs::rename(&staging, target)
+                .map_err(|error| format!("Could not replace {}: {error}", target.display()))
+        });
+    if result.is_err() {
+        let _ = fs::remove_file(&staging);
+    }
+    result
+}
+
 impl Workspace {
     pub fn new(id: impl Into<String>, name: impl Into<String>) -> Self {
         Self {
@@ -644,6 +722,129 @@ mod tests {
         assert_eq!(saved["workspaces"][0]["tabs"][0]["name"], "Unsaved request");
         assert_eq!(saved["workspaces"][0]["activeTabIndex"], 0);
         assert_eq!(saved["workspaces"][0]["activeTabId"], "old-tab");
+    }
+
+    #[test]
+    fn adopts_a_newer_beta_profile_and_keeps_the_displaced_file() {
+        let dir = TempDir::new();
+        let production = dir.0.join(APP_IDENTIFIER).join("workspace.json");
+        let beta = dir.0.join(BETA_IDENTIFIER).join("workspace.json");
+        write_file(&production, br#"{"workspaces":[{"name":"Tauri"}]}"#);
+        write_file(&beta, br#"{"workspaces":[{"name":"Beta"}]}"#);
+        set_modified(&production, 120);
+        set_modified(&beta, 60);
+
+        assert_eq!(
+            reconcile_beta_profile(&production, &beta),
+            Ok(Reconciliation::Adopted)
+        );
+        assert_eq!(
+            fs::read(&production).unwrap(),
+            br#"{"workspaces":[{"name":"Beta"}]}"#
+        );
+        assert_eq!(
+            fs::read(production.with_extension("json.bak")).unwrap(),
+            br#"{"workspaces":[{"name":"Tauri"}]}"#
+        );
+        assert_eq!(
+            fs::read(&beta).unwrap(),
+            br#"{"workspaces":[{"name":"Beta"}]}"#
+        );
+    }
+
+    #[test]
+    fn seeds_the_production_file_when_it_is_missing() {
+        let dir = TempDir::new();
+        let production = dir.0.join(APP_IDENTIFIER).join("workspace.json");
+        let beta = dir.0.join(BETA_IDENTIFIER).join("workspace.json");
+        write_file(&beta, br#"{"workspaces":[{"name":"Beta"}]}"#);
+
+        assert_eq!(
+            reconcile_beta_profile(&production, &beta),
+            Ok(Reconciliation::Seeded)
+        );
+        assert_eq!(
+            fs::read(&production).unwrap(),
+            br#"{"workspaces":[{"name":"Beta"}]}"#
+        );
+        assert!(!production.with_extension("json.bak").exists());
+    }
+
+    #[test]
+    fn keeps_the_production_file_when_the_beta_is_not_newer() {
+        let dir = TempDir::new();
+        let production = dir.0.join(APP_IDENTIFIER).join("workspace.json");
+        let beta = dir.0.join(BETA_IDENTIFIER).join("workspace.json");
+        write_file(&production, br#"{"workspaces":[{"name":"Tauri"}]}"#);
+        write_file(&beta, br#"{"workspaces":[{"name":"Beta"}]}"#);
+        set_modified(&beta, 120);
+        set_modified(&production, 60);
+
+        assert_eq!(
+            reconcile_beta_profile(&production, &beta),
+            Ok(Reconciliation::Unchanged)
+        );
+        assert_eq!(
+            fs::read(&production).unwrap(),
+            br#"{"workspaces":[{"name":"Tauri"}]}"#
+        );
+        assert!(!production.with_extension("json.bak").exists());
+    }
+
+    #[test]
+    fn reconciliation_is_idempotent() {
+        let dir = TempDir::new();
+        let production = dir.0.join(APP_IDENTIFIER).join("workspace.json");
+        let beta = dir.0.join(BETA_IDENTIFIER).join("workspace.json");
+        write_file(&production, br#"{"workspaces":[{"name":"Tauri"}]}"#);
+        write_file(&beta, br#"{"workspaces":[{"name":"Beta"}]}"#);
+        set_modified(&production, 120);
+        set_modified(&beta, 60);
+
+        assert_eq!(
+            reconcile_beta_profile(&production, &beta),
+            Ok(Reconciliation::Adopted)
+        );
+        let adopted = fs::read(&production).unwrap();
+        let backup = fs::read(production.with_extension("json.bak")).unwrap();
+
+        assert_eq!(
+            reconcile_beta_profile(&production, &beta),
+            Ok(Reconciliation::Unchanged)
+        );
+        assert_eq!(fs::read(&production).unwrap(), adopted);
+        assert_eq!(
+            fs::read(production.with_extension("json.bak")).unwrap(),
+            backup
+        );
+    }
+
+    #[test]
+    fn missing_beta_is_unchanged() {
+        let dir = TempDir::new();
+        let production = dir.0.join(APP_IDENTIFIER).join("workspace.json");
+        let beta = dir.0.join(BETA_IDENTIFIER).join("workspace.json");
+
+        assert_eq!(
+            reconcile_beta_profile(&production, &beta),
+            Ok(Reconciliation::Unchanged)
+        );
+        assert!(!production.exists());
+    }
+
+    fn write_file(path: &Path, contents: &[u8]) {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, contents).unwrap();
+    }
+
+    fn set_modified(path: &Path, seconds_ago: u64) {
+        let time = std::time::SystemTime::now() - std::time::Duration::from_secs(seconds_ago);
+        fs::File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(time)
+            .unwrap();
     }
 
     #[test]

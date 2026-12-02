@@ -44,14 +44,18 @@ fn main() {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     let (path, writable) = match args.as_slice() {
         [] => {
-            let original = workspace::default_workspace_path();
-            let owned = workspace::beta_workspace_path();
-            let source = owned
-                .as_ref()
-                .filter(|path| path.is_file())
-                .cloned()
-                .or_else(|| original.filter(|path| path.is_file()));
-            (source, owned)
+            let production = workspace::default_workspace_path();
+            let beta = workspace::beta_workspace_path();
+            if let (Some(production_path), Some(beta_path)) =
+                (production.as_deref(), beta.as_deref())
+            {
+                // One-time cutover step: adopt a newer beta profile, never discarding either file.
+                if let Err(error) = workspace::reconcile_beta_profile(production_path, beta_path) {
+                    eprintln!("{error}");
+                }
+            }
+            let source = production.clone().filter(|path| path.is_file());
+            (source, production)
         }
         [flag, path] if flag == "--workspace" => (Some(PathBuf::from(path)), None),
         [flag, path] if flag == "--write-workspace" => {
