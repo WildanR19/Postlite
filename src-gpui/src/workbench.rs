@@ -1204,15 +1204,28 @@ impl Workbench {
         if let Some(children) = child_nodes {
             let expanded = has_filter || self.expanded.contains(&id);
             let glyph = if depth == 0 { "stack" } else { "folder" };
+            let caret_id = id.clone();
+            let open_id = id.clone();
             let mut rows = vec![
                 tree_row(key, p, depth, false)
                     .pl(px(2. + depth as f32 * 16.))
                     .child(drag_grip(p))
-                    .child(icon(
-                        if expanded { "chevron-down" } else { "caret" },
-                        p.faint,
-                        12.,
-                    ))
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("caret-{caret_id}")))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                if !this.expanded.remove(&caret_id) {
+                                    this.expanded.insert(caret_id.clone());
+                                }
+                                cx.notify();
+                            }))
+                            .child(icon(
+                                if expanded { "chevron-down" } else { "caret" },
+                                p.faint,
+                                12.,
+                            )),
+                    )
                     .child(icon(
                         glyph,
                         if depth == 0 { p.accent } else { p.faint },
@@ -1230,10 +1243,11 @@ impl Workbench {
                                 })),
                         )
                     })
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if !this.expanded.remove(&id) {
-                            this.expanded.insert(id.clone());
-                        }
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        // Like the webview: the caret folds the node, clicking its name opens the
+                        // node's variables so a collection can be edited directly.
+                        this.expanded.insert(open_id.clone());
+                        this.variable_dialog(open_id.clone(), window, cx);
                         cx.notify();
                     }))
                     .map(|row| self.draggable_row(row, drag, cx))
