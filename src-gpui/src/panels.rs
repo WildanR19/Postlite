@@ -24,6 +24,29 @@ const REQUEST_TABS: [&str; 5] = ["Params", "Auth", "Headers", "Body", "Scripts"]
 const RESPONSE_TABS: [&str; 5] = ["Pretty", "Raw", "Preview", "Headers", "Tests"];
 const SECRET_MASK: &str = "••••••••";
 
+/// The raw body content types offered by the webview's select. The first entry clears the header
+/// and lets reqwest infer the type, exactly like the webview's blank "text" option.
+const CONTENT_TYPE_PRESETS: [(&str, &str); 5] = [
+    ("text", ""),
+    ("application/json", "application/json"),
+    ("x-www-form-urlencoded", "application/x-www-form-urlencoded"),
+    ("text/plain", "text/plain"),
+    ("application/xml", "application/xml"),
+];
+
+fn content_type_label(value: &str) -> &str {
+    CONTENT_TYPE_PRESETS
+        .iter()
+        .find(|(_, preset)| *preset == value)
+        .map_or(value, |(label, _)| *label)
+}
+
+fn content_type_is_preset(value: &str) -> bool {
+    CONTENT_TYPE_PRESETS
+        .iter()
+        .any(|(_, preset)| *preset == value)
+}
+
 impl Workbench {
     pub(super) fn request_panel(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let palette = &self.palette;
@@ -812,24 +835,67 @@ fn body_panel(workbench: &Workbench, body: &Value, cx: &mut Context<Workbench>) 
             );
     let panel = div().flex().flex_col().min_h_full().child(controls);
     match mode {
-        "raw" => panel
-            .child(section_label("Content type", palette))
-            .child(editable(
-                workbench,
-                FieldTarget::Body("contentType"),
-                cell(string(&body["contentType"]).to_owned()),
-                false,
-                "Content type",
-                cx,
-            ))
-            .child(editable(
-                workbench,
-                FieldTarget::Body("raw"),
-                code_surface(string(&body["raw"]), 132., palette),
-                false,
-                "Request body",
-                cx,
-            )),
+        "raw" => {
+            let current = string(&body["contentType"]).to_owned();
+            let view = cx.entity().downgrade();
+            let select = Button::new("content-type")
+                .outline()
+                .small()
+                .w(px(206.))
+                .h(px(32.))
+                .label(content_type_label(&current).to_owned())
+                .child(icon("chevron-down", palette.faint, 12.))
+                .dropdown_menu(move |mut menu, _, _| {
+                    for (label, value) in CONTENT_TYPE_PRESETS {
+                        let view = view.clone();
+                        menu = menu.item(
+                            PopupMenuItem::new(label)
+                                .checked(value == current.as_str())
+                                .on_click(move |_, _, cx| {
+                                    let _ = view.update(cx, |this, cx| {
+                                        this.panel_editor = None;
+                                        this.set_request_field(
+                                            FieldTarget::Body("contentType"),
+                                            json!(value),
+                                            cx,
+                                        );
+                                    });
+                                }),
+                        );
+                    }
+                    // A MIME type imported from Postman or cURL stays reachable even though it is
+                    // not one of the presets.
+                    if !content_type_is_preset(&current) {
+                        let view = view.clone();
+                        let value = current.clone();
+                        menu = menu.item(PopupMenuItem::new(value.clone()).checked(true).on_click(
+                            move |_, _, cx| {
+                                let value = value.clone();
+                                let _ = view.update(cx, |this, cx| {
+                                    this.panel_editor = None;
+                                    this.set_request_field(
+                                        FieldTarget::Body("contentType"),
+                                        json!(value),
+                                        cx,
+                                    );
+                                });
+                            },
+                        ));
+                    }
+                    menu
+                });
+            panel
+                .child(section_label("Content type", palette))
+                .child(select)
+                .child(editable(
+                    workbench,
+                    FieldTarget::Body("raw"),
+                    code_surface(string(&body["raw"]), 132., palette),
+                    false,
+                    "Request body",
+                    cx,
+                ))
+        }
         "form-data" | "urlencoded" => {
             let table = if mode == "form-data" {
                 Table::Multipart
@@ -1382,5 +1448,31 @@ mod tests {
                 (false, "two".to_owned(), Some("nope".to_owned())),
             ]
         );
+    }
+
+    #[test]
+    fn raw_content_type_presets_match_the_webview() {
+        assert_eq!(
+            CONTENT_TYPE_PRESETS,
+            [
+                ("text", ""),
+                ("application/json", "application/json"),
+                ("x-www-form-urlencoded", "application/x-www-form-urlencoded"),
+                ("text/plain", "text/plain"),
+                ("application/xml", "application/xml"),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_custom_content_type_keeps_its_own_label() {
+        assert_eq!(content_type_label(""), "text");
+        assert_eq!(content_type_label("application/json"), "application/json");
+        assert_eq!(
+            content_type_label("application/vnd.api+json"),
+            "application/vnd.api+json"
+        );
+        assert!(!content_type_is_preset("application/vnd.api+json"));
+        assert!(content_type_is_preset("text/plain"));
     }
 }
