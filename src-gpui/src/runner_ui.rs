@@ -40,6 +40,7 @@ pub struct RunnerState {
     pub stop_requested: bool,
     pub end_reason: Option<&'static str>,
     pub data_error: Option<String>,
+    pub notice: Option<String>,
 }
 
 pub(super) struct RunnerDialog {
@@ -86,6 +87,7 @@ impl RunnerDialog {
                     stop_requested: false,
                     end_reason: None,
                     data_error: None,
+                    notice: None,
                 },
                 palette,
                 workbench,
@@ -240,6 +242,7 @@ impl RunnerDialog {
                 let _ = this.update_in(cx, |dialog, _, cx| {
                     let entry = &mut dialog.state.entries[index];
                     entry.results = results;
+                    entry.error = result.as_ref().err().cloned();
                     entry.response = result.ok();
                     entry.status = if runner::entry_failed(entry) {
                         RunnerStatus::Failed
@@ -320,12 +323,16 @@ impl RunnerDialog {
         let name = format!("postlite-run.{stamp}.{extension}");
         let location = std::env::current_dir().unwrap_or_default();
         let picker = cx.prompt_for_new_path(&location, Some(&name));
-        cx.spawn_in(window, async move |_, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             let Some(path) = picker.await.ok().and_then(|result| result.ok()).flatten() else {
                 return;
             };
-            let _ = std::fs::write(&path, content);
-            let _ = cx;
+            let written = std::fs::write(&path, content)
+                .map_err(|error| format!("Could not save report: {error}"));
+            let _ = this.update_in(cx, |dialog, _, cx| {
+                dialog.state.notice = written.err();
+                cx.notify();
+            });
         })
         .detach();
     }
@@ -341,6 +348,9 @@ impl Render for RunnerDialog {
             .gap(px(8.))
             .text_size(px(12.))
             .child(div().text_color(p.dim).child(subtitle));
+        if let Some(notice) = self.state.notice.clone() {
+            body = body.child(div().text_color(p.error).child(notice));
+        }
 
         if self.state.phase == RunnerPhase::Select {
             let leaves = self
@@ -415,7 +425,13 @@ impl Render for RunnerDialog {
                     RunnerStatus::Failed => p.error,
                     _ => p.dim,
                 };
-                body = body.child(div().text_color(color).child(format!("{mark} {name}")));
+                body = body.child(
+                    div()
+                        .flex()
+                        .gap(px(8.))
+                        .child(div().text_color(color).child(format!("{mark} {name}")))
+                        .child(div().text_color(p.dim).child(entry_meta(entry))),
+                );
             }
         }
 
@@ -444,7 +460,7 @@ impl Render for RunnerDialog {
                         });
                     }),
             );
-        } else {
+        } else if self.state.phase == RunnerPhase::Running {
             let stopper = this.clone();
             actions = actions.child(
                 Button::new("runner-stop")
@@ -513,6 +529,36 @@ pub fn toggle_leaves(checked: &mut HashSet<String>, leaves: &[String], value: bo
             checked.insert(id.clone());
         } else {
             checked.remove(id);
+        }
+    }
+}
+
+pub fn entry_meta(entry: &RunnerEntry) -> String {
+    match entry.status {
+        RunnerStatus::Pending | RunnerStatus::Skipped => "Not run".to_owned(),
+        RunnerStatus::Running => "Running…".to_owned(),
+        _ => {
+            if let Some(error) = entry.error.as_deref().or_else(|| {
+                entry
+                    .response
+                    .as_ref()
+                    .and_then(|response| response.wire.error.as_deref())
+            }) {
+                return format!("Error · {error}");
+            }
+            match entry.response.as_ref() {
+                Some(response) => {
+                    let passed = entry.results.iter().filter(|result| result.passed).count();
+                    format!(
+                        "{} · {} ms · {}/{} tests",
+                        response.wire.status,
+                        response.wire.elapsed_ms,
+                        passed,
+                        entry.results.len()
+                    )
+                }
+                None => "No response".to_owned(),
+            }
         }
     }
 }
@@ -651,6 +697,7 @@ mod runner_ui_tests {
             stop_requested: false,
             end_reason: None,
             data_error: None,
+            notice: None,
         }
     }
 
@@ -661,6 +708,7 @@ mod runner_ui_tests {
             iteration: None,
             status,
             response: None,
+            error: None,
             results: Vec::new(),
         }
     }
@@ -681,6 +729,40 @@ mod runner_ui_tests {
         );
         toggle_leaves(&mut checked, &leaves, true);
         assert_eq!(checked.len(), 3);
+    }
+
+    #[test]
+    fn entry_meta_surfaces_transport_errors_and_http_status() {
+        assert_eq!(entry_meta(&entry(RunnerStatus::Pending)), "Not run");
+
+        let mut failed = entry(RunnerStatus::Failed);
+        assert_eq!(entry_meta(&failed), "No response");
+        failed.error = Some("connection refused".into());
+        assert_eq!(entry_meta(&failed), "Error · connection refused");
+
+        let mut passed = entry(RunnerStatus::Passed);
+        passed.response = Some(http::Response {
+            wire: postlite_core::ResponsePayload {
+                status: 201,
+                status_text: "Created".into(),
+                body: String::new(),
+                body_b64: None,
+                headers: Vec::new(),
+                truncated: false,
+                elapsed_ms: 42,
+                size_bytes: 0,
+                error: None,
+                note: None,
+            },
+            pretty: None,
+            tests: Vec::new(),
+        });
+        passed.results.push(crate::scripts::TestResult {
+            name: "ok".into(),
+            passed: true,
+            message: None,
+        });
+        assert_eq!(entry_meta(&passed), "201 · 42 ms · 1/1 tests");
     }
 
     #[test]

@@ -20,6 +20,7 @@ pub struct RunnerEntry {
     pub iteration: Option<usize>,
     pub status: RunnerStatus,
     pub response: Option<http::Response>,
+    pub error: Option<String>,
     pub results: Vec<TestResult>,
 }
 
@@ -159,6 +160,7 @@ pub fn plan_entries(
                     iteration: Some(index + 1),
                     status: RunnerStatus::Pending,
                     response: None,
+                    error: None,
                     results: Vec::new(),
                 })
             })
@@ -172,6 +174,7 @@ pub fn plan_entries(
                 iteration: None,
                 status: RunnerStatus::Pending,
                 response: None,
+                error: None,
                 results: Vec::new(),
             })
             .collect()
@@ -179,6 +182,9 @@ pub fn plan_entries(
 }
 
 pub fn entry_failed(entry: &RunnerEntry) -> bool {
+    if entry.error.is_some() {
+        return true;
+    }
     let response_failed = entry.response.as_ref().is_none_or(|response| {
         response.wire.error.is_some()
             || response.wire.status >= 500
@@ -197,6 +203,7 @@ pub fn finish_reason(stop_requested: bool, failed: bool) -> &'static str {
     }
 }
 
+#[derive(Clone, Copy)]
 pub struct RunSummary<'a> {
     pub collection: Option<&'a str>,
     pub data_file: Option<&'a str>,
@@ -237,8 +244,10 @@ pub fn runner_report(summary: RunSummary<'_>) -> Value {
                 "httpStatus": response
                     .map(|value| json!(value.wire.status))
                     .unwrap_or(Value::Null),
-                "error": response
-                    .and_then(|value| value.wire.error.as_ref())
+                "error": entry
+                    .error
+                    .as_deref()
+                    .or_else(|| response.and_then(|value| value.wire.error.as_deref()))
                     .map(|error| json!(error))
                     .unwrap_or(Value::Null),
                 "elapsedMs": response.map(|value| value.wire.elapsed_ms as u64).unwrap_or(0),
@@ -276,11 +285,12 @@ pub fn junit_xml(summary: RunSummary<'_>) -> String {
         };
         let mut cases = Vec::new();
         let mut failures = 0usize;
-        if let Some(error) = entry
-            .response
-            .as_ref()
-            .and_then(|value| value.wire.error.as_ref())
-        {
+        if let Some(error) = entry.error.as_deref().or_else(|| {
+            entry
+                .response
+                .as_ref()
+                .and_then(|value| value.wire.error.as_deref())
+        }) {
             let message = escape_xml(error);
             cases.push(format!(
                 "<testcase name=\"transport\"><failure message=\"{message}\">{message}</failure></testcase>"
@@ -455,6 +465,7 @@ mod runner_tests {
             iteration: None,
             status: RunnerStatus::Failed,
             response: None,
+            error: None,
             results: Vec::new(),
         };
         let mut rows = vec![BTreeMap::new()];
@@ -468,6 +479,7 @@ mod runner_tests {
                 iteration: None,
                 status: RunnerStatus::Failed,
                 response: None,
+                error: None,
                 results: Vec::new(),
             }
         };
@@ -486,6 +498,7 @@ mod runner_tests {
             iteration: None,
             status: RunnerStatus::Passed,
             response: Some(response(404, None, false)),
+            error: None,
             results: Vec::new(),
         };
         assert!(!entry_failed(&pass_404));
@@ -503,6 +516,35 @@ mod runner_tests {
     }
 
     #[test]
+    fn entry_errors_are_failed_and_reported() {
+        let entry = RunnerEntry {
+            request: json!({"name": "Login", "method": "GET", "url": "https://a.test"}),
+            data: None,
+            iteration: None,
+            status: RunnerStatus::Failed,
+            response: None,
+            error: Some("connection refused".into()),
+            results: Vec::new(),
+        };
+        assert!(entry_failed(&entry));
+        let summary = RunSummary {
+            collection: Some("API"),
+            data_file: None,
+            delay_ms: 0,
+            end_reason: "failed",
+            entries: std::slice::from_ref(&entry),
+        };
+        assert_eq!(
+            runner_report(summary)["entries"][0]["error"],
+            "connection refused"
+        );
+        let xml = junit_xml(summary);
+        assert!(xml.contains(
+            "<testcase name=\"transport\"><failure message=\"connection refused\">connection refused</failure></testcase>"
+        ));
+    }
+
+    #[test]
     fn runner_report_matches_v1_shape() {
         let entry = RunnerEntry {
             request: json!({"name": "Login", "method": "POST", "url": "https://a.test"}),
@@ -510,6 +552,7 @@ mod runner_tests {
             iteration: None,
             status: RunnerStatus::Passed,
             response: Some(response(200, None, false)),
+            error: None,
             results: vec![
                 TestResult {
                     name: "ok".into(),
@@ -578,6 +621,7 @@ mod runner_tests {
             iteration: None,
             status: RunnerStatus::Failed,
             response: Some(response(200, Some("boom <bad>"), false)),
+            error: None,
             results: Vec::new(),
         };
         let server = RunnerEntry {
@@ -586,6 +630,7 @@ mod runner_tests {
             iteration: Some(2),
             status: RunnerStatus::Failed,
             response: Some(response(500, None, false)),
+            error: None,
             results: Vec::new(),
         };
         let skipped = RunnerEntry {
@@ -594,6 +639,7 @@ mod runner_tests {
             iteration: None,
             status: RunnerStatus::Skipped,
             response: None,
+            error: None,
             results: Vec::new(),
         };
         let entries = vec![plain, server, skipped];

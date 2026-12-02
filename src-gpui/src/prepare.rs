@@ -71,6 +71,20 @@ pub fn collect_vars(
         .collect()
 }
 
+/// The enabled variable rows of a single scope node, exactly as the script API sees them:
+/// `pm.environment.get` and `pm.collectionVariables.get` read their own table, never the
+/// merged effective value another scope may have shadowed.
+pub(crate) fn scope_variables(node: &Value) -> BTreeMap<String, String> {
+    enabled_rows(&node["variables"])
+        .map(|row| {
+            (
+                trim(text(&row["key"], "")).to_owned(),
+                value_string(&row["value"]).into_owned(),
+            )
+        })
+        .collect()
+}
+
 pub fn preview(
     request: &Value,
     collection: Option<&Value>,

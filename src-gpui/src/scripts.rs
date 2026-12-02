@@ -36,8 +36,10 @@ pub struct ScriptInput<'a> {
     pub response: Option<&'a Value>,
     pub environment_name: Option<&'a str>,
     pub collection_name: Option<&'a str>,
-    pub has_environment: bool,
-    pub has_collection: bool,
+    /// The environment's own enabled rows, or `None` when no environment is bound.
+    pub environment_vars: Option<&'a BTreeMap<String, String>>,
+    /// The collection's own enabled rows, or `None` when there is no collection.
+    pub collection_vars: Option<&'a BTreeMap<String, String>>,
     pub deadline: Duration,
 }
 
@@ -55,6 +57,8 @@ struct State {
     results: Vec<TestResult>,
     writes: Vec<VariableWrite>,
     request_json: Option<String>,
+    environment_vars: Option<BTreeMap<String, String>>,
+    collection_vars: Option<BTreeMap<String, String>>,
 }
 
 const PRELUDE: &str = r#"
@@ -250,6 +254,8 @@ pub fn run(input: ScriptInput<'_>) -> ScriptOutcome {
     let state = Arc::new(Mutex::new(State {
         vars: input.vars.clone(),
         data: input.data.cloned(),
+        environment_vars: input.environment_vars.cloned(),
+        collection_vars: input.collection_vars.cloned(),
         ..State::default()
     }));
     let timed_out = Arc::new(AtomicBool::new(false));
@@ -402,16 +408,14 @@ fn execute_in_context(
     }
     {
         let s = state.clone();
-        let has = input.has_environment;
         set_function(
             &bridge,
             "envGet",
             Function::new(ctx.clone(), move |name: String| -> Option<String> {
                 let locked = s.lock().unwrap();
-                if has {
-                    locked.vars.get(&name).cloned()
-                } else {
-                    None
+                match locked.environment_vars.as_ref() {
+                    Some(rows) => rows.get(&name).cloned(),
+                    None => locked.vars.get(&name).cloned(),
                 }
             })
             .map_err(|err| err.to_string())?,
@@ -419,12 +423,15 @@ fn execute_in_context(
     }
     {
         let s = state.clone();
-        let has = input.has_environment;
         set_function(
             &bridge,
             "envHas",
             Function::new(ctx.clone(), move |name: String| -> bool {
-                has && s.lock().unwrap().vars.contains_key(&name)
+                s.lock()
+                    .unwrap()
+                    .environment_vars
+                    .as_ref()
+                    .is_some_and(|rows| rows.contains_key(&name))
             })
             .map_err(|err| err.to_string())?,
         )?;
@@ -435,15 +442,15 @@ fn execute_in_context(
             .environment_name
             .map(str::to_string)
             .unwrap_or_default();
-        let has = input.has_environment;
         set_function(
             &bridge,
             "envSet",
             Function::new(ctx.clone(), move |name: String, value: String| -> bool {
-                if !has {
-                    return false;
-                }
                 let mut locked = s.lock().unwrap();
+                let Some(rows) = locked.environment_vars.as_mut() else {
+                    return false;
+                };
+                rows.insert(name.clone(), value.clone());
                 locked.vars.insert(name.clone(), value.clone());
                 locked.writes.push(VariableWrite {
                     scope: VariableScope::Environment(scope.clone()),
@@ -462,15 +469,15 @@ fn execute_in_context(
             .environment_name
             .map(str::to_string)
             .unwrap_or_default();
-        let has = input.has_environment;
         set_function(
             &bridge,
             "envUnset",
             Function::new(ctx.clone(), move |name: String| {
-                if !has {
-                    return;
-                }
                 let mut locked = s.lock().unwrap();
+                let Some(rows) = locked.environment_vars.as_mut() else {
+                    return;
+                };
+                rows.remove(&name);
                 locked.vars.remove(&name);
                 locked.writes.push(VariableWrite {
                     scope: VariableScope::Environment(scope.clone()),
@@ -484,17 +491,15 @@ fn execute_in_context(
     }
     {
         let s = state.clone();
-        let has = input.has_collection;
         set_function(
             &bridge,
             "collectionGet",
             Function::new(ctx.clone(), move |name: String| -> Option<String> {
                 let locked = s.lock().unwrap();
-                if has {
-                    locked.vars.get(&name).cloned()
-                } else {
-                    None
-                }
+                locked
+                    .collection_vars
+                    .as_ref()
+                    .and_then(|rows| rows.get(&name).cloned())
             })
             .map_err(|err| err.to_string())?,
         )?;
@@ -505,15 +510,15 @@ fn execute_in_context(
             .collection_name
             .map(str::to_string)
             .unwrap_or_default();
-        let has = input.has_collection;
         set_function(
             &bridge,
             "collectionSet",
             Function::new(ctx.clone(), move |name: String, value: String| -> bool {
-                if !has {
-                    return false;
-                }
                 let mut locked = s.lock().unwrap();
+                let Some(rows) = locked.collection_vars.as_mut() else {
+                    return false;
+                };
+                rows.insert(name.clone(), value.clone());
                 locked.vars.insert(name.clone(), value.clone());
                 locked.writes.push(VariableWrite {
                     scope: VariableScope::Collection(scope.clone()),
@@ -532,15 +537,15 @@ fn execute_in_context(
             .collection_name
             .map(str::to_string)
             .unwrap_or_default();
-        let has = input.has_collection;
         set_function(
             &bridge,
             "collectionUnset",
             Function::new(ctx.clone(), move |name: String| {
-                if !has {
-                    return;
-                }
                 let mut locked = s.lock().unwrap();
+                let Some(rows) = locked.collection_vars.as_mut() else {
+                    return;
+                };
+                rows.remove(&name);
                 locked.vars.remove(&name);
                 locked.writes.push(VariableWrite {
                     scope: VariableScope::Collection(scope.clone()),
@@ -589,9 +594,9 @@ fn execute_in_context(
     let options = json!({
         "code": input.code,
         "label": input.label,
-        "environment": input.has_environment,
+        "environment": input.environment_vars.is_some(),
         "environmentName": input.environment_name,
-        "collectionVariables": input.has_collection,
+        "collectionVariables": input.collection_vars.is_some(),
         "collectionName": input.collection_name,
         "request": input.request.map(|value| value.to_string()),
         "response": input.response.map(|value| value.to_string()),
@@ -642,6 +647,11 @@ pub async fn execute_one(
     let settings = settings.clone();
     let workspace_id = workspace_id.to_owned();
     let parent_refs: Vec<&Value> = ancestors.iter().collect();
+    let script_parents: Vec<&Value> = collection
+        .as_ref()
+        .into_iter()
+        .chain(parent_refs.iter().copied())
+        .collect();
 
     let mut vars: BTreeMap<String, String> = crate::prepare::collect_vars(
         &request,
@@ -658,8 +668,8 @@ pub async fn execute_one(
 
     let environment_name = environment.as_ref().map(|value| node_label(value));
     let collection_name = collection.as_ref().map(|value| node_label(value));
-    let has_environment = environment.is_some();
-    let has_collection = collection.is_some();
+    let environment_vars = environment.as_ref().map(crate::prepare::scope_variables);
+    let collection_vars = collection.as_ref().map(crate::prepare::scope_variables);
     let deadline = Duration::from_secs(2);
     let mut results = Vec::new();
     let mut writes = Vec::new();
@@ -670,7 +680,7 @@ pub async fn execute_one(
         "headers": request["headers"],
     });
 
-    for node in parent_refs.iter().chain(std::iter::once(&&request)) {
+    for node in script_parents.iter().chain(std::iter::once(&&request)) {
         let code = script_text(node, "pre");
         if code.trim().is_empty() {
             continue;
@@ -684,8 +694,8 @@ pub async fn execute_one(
             response: None,
             environment_name,
             collection_name,
-            has_environment,
-            has_collection,
+            environment_vars: environment_vars.as_ref(),
+            collection_vars: collection_vars.as_ref(),
             deadline,
         });
         results.extend(outcome.results);
@@ -730,7 +740,7 @@ pub async fn execute_one(
         Err(error) => return (Err(error), results, writes),
     };
 
-    for node in std::iter::once(&request).chain(parent_refs.iter().rev().copied()) {
+    for node in std::iter::once(&request).chain(script_parents.iter().rev().copied()) {
         let code = script_text(node, "test");
         if code.trim().is_empty() {
             continue;
@@ -745,8 +755,8 @@ pub async fn execute_one(
             response: Some(&response_value),
             environment_name,
             collection_name,
-            has_environment,
-            has_collection,
+            environment_vars: environment_vars.as_ref(),
+            collection_vars: collection_vars.as_ref(),
             deadline,
         });
         results.extend(outcome.results);
@@ -760,6 +770,10 @@ pub async fn execute_one(
 #[cfg(test)]
 mod script_tests {
     use super::*;
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::TcpListener;
+
+    static EMPTY_VARS: BTreeMap<String, String> = BTreeMap::new();
 
     fn input<'a>(
         code: &'a str,
@@ -776,8 +790,8 @@ mod script_tests {
             response,
             environment_name: Some("Team".into()),
             collection_name: Some("API".into()),
-            has_environment: true,
-            has_collection: true,
+            environment_vars: Some(&EMPTY_VARS),
+            collection_vars: Some(&EMPTY_VARS),
             deadline: Duration::from_secs(2),
         }
     }
@@ -896,10 +910,112 @@ pm.test('deep', () => pm.expect({a:1}).to.deep.equal({a:1}));
     }
 
     #[test]
+    fn environment_api_reads_only_its_own_rows() {
+        let mut vars = BTreeMap::new();
+        vars.insert("baseUrl".into(), "https://folder.test".into());
+        vars.insert("token".into(), "shadowed".into());
+        let mut environment = BTreeMap::new();
+        environment.insert("baseUrl".into(), "https://env.test".into());
+
+        let mut script = input(
+            "pm.test('env rows', function () {\
+               pm.expect(pm.environment.get('baseUrl')).to.equal('https://env.test');\
+               pm.expect(pm.environment.has('baseUrl')).to.equal(true);\
+               pm.expect(pm.environment.get('token')).to.equal(undefined);\
+               pm.expect(pm.environment.has('token')).to.equal(false);\
+             })",
+            &vars,
+            None,
+            None,
+        );
+        script.environment_vars = Some(&environment);
+        let outcome = run(script);
+        assert_eq!(
+            outcome.results,
+            vec![TestResult {
+                name: "env rows".into(),
+                passed: true,
+                message: None,
+            }]
+        );
+    }
+
+    #[test]
+    fn environment_get_falls_back_to_variables_without_a_binding() {
+        let mut vars = BTreeMap::new();
+        vars.insert("baseUrl".into(), "https://folder.test".into());
+        let mut script = input(
+            "pm.test('fallback', function () { pm.expect(pm.environment.get('baseUrl')).to.equal('https://folder.test') })",
+            &vars,
+            None,
+            None,
+        );
+        script.environment_vars = None;
+        let outcome = run(script);
+        assert!(
+            outcome.results.iter().all(|result| result.passed),
+            "{:?}",
+            outcome.results
+        );
+    }
+
+    #[test]
+    fn collection_variables_read_only_collection_rows() {
+        let mut vars = BTreeMap::new();
+        vars.insert("token".into(), "environment".into());
+        let mut collection = BTreeMap::new();
+        collection.insert("token".into(), "collection".into());
+
+        let mut script = input(
+            "pm.test('collection rows', function () {\
+               pm.expect(pm.collectionVariables.get('token')).to.equal('collection');\
+               pm.expect(pm.collectionVariables.get('missing')).to.equal(undefined);\
+             })",
+            &vars,
+            None,
+            None,
+        );
+        script.collection_vars = Some(&collection);
+        let outcome = run(script);
+        assert!(
+            outcome.results.iter().all(|result| result.passed),
+            "{:?}",
+            outcome.results
+        );
+    }
+
+    #[test]
+    fn environment_set_is_visible_to_later_reads() {
+        let vars = BTreeMap::new();
+        let environment = BTreeMap::new();
+        let mut script = input(
+            "pm.environment.set('token', 'abc');\
+             pm.test('read back', function () {\
+               pm.expect(pm.environment.get('token')).to.equal('abc');\
+               pm.expect(pm.environment.has('token')).to.equal(true);\
+             });\
+             pm.environment.unset('token');\
+             pm.test('unset hides it', function () { pm.expect(pm.environment.has('token')).to.equal(false) })",
+            &vars,
+            None,
+            None,
+        );
+        script.environment_vars = Some(&environment);
+        let outcome = run(script);
+        assert!(
+            outcome.results.iter().all(|result| result.passed),
+            "{:?}",
+            outcome.results
+        );
+        assert!(outcome.vars.get("token").is_none());
+        assert!(outcome.writes.iter().any(|write| write.remove));
+    }
+
+    #[test]
     fn environment_without_binding_throws_webview_message() {
         let vars = BTreeMap::new();
         let mut script = input("pm.environment.set('k', 'v')", &vars, None, None);
-        script.has_environment = false;
+        script.environment_vars = None;
         let outcome = run(script);
         assert_eq!(
             outcome.results,
@@ -952,6 +1068,73 @@ pm.test('deep', () => pm.expect({a:1}).to.deep.equal({a:1}));
         assert_eq!(
             workspace.environments[0]["variables"][0]["value"],
             "{{token}}"
+        );
+    }
+
+    #[test]
+    fn collection_scripts_run_before_folders_and_again_after_tests() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(&mut stream);
+            let mut line = String::new();
+            while reader.read_line(&mut line).unwrap() != 0 && line != "\r\n" {
+                line.clear();
+            }
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\nok")
+                .unwrap();
+        });
+
+        let collection = json!({
+            "id": "c", "name": "API", "kind": "collection", "variables": [],
+            "scripts": {
+                "pre": "pm.variables.set('order', 'collection')",
+                "test": "pm.test('collection test', function () { pm.expect(pm.variables.get('order')).to.equal('collection,folder,request') })"
+            }
+        });
+        let folder = json!({
+            "id": "f", "name": "Folder", "kind": "folder", "variables": [],
+            "scripts": {
+                "pre": "pm.variables.set('order', pm.variables.get('order') + ',folder')",
+                "test": "pm.test('folder test', function () { pm.expect(pm.variables.get('order')).to.equal('collection,folder,request') })"
+            }
+        });
+        let request = json!({
+            "id": "r", "name": "Request", "kind": "request", "method": "GET", "url": url, "variables": [],
+            "scripts": {
+                "pre": "pm.variables.set('order', pm.variables.get('order') + ',request')",
+                "test": "pm.test('request test', function () { pm.expect(pm.variables.get('order')).to.equal('collection,folder,request') })"
+            }
+        });
+
+        let session = Arc::new(crate::http::Session::open(None, false));
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let (result, results, _) = runtime.block_on(execute_one(
+            session,
+            &request,
+            Some(&collection),
+            &[&folder],
+            None,
+            &json!({}),
+            "workspace",
+            None,
+        ));
+        server.join().unwrap();
+
+        assert!(result.is_ok(), "send failed: {:?}", result.err());
+        let names = results
+            .iter()
+            .map(|item| item.name.as_str())
+            .collect::<Vec<_>>();
+        assert!(names.contains(&"collection test"), "names: {names:?}");
+        assert!(
+            results.iter().all(|item| item.passed),
+            "results: {results:?}"
         );
     }
 
