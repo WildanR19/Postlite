@@ -38,7 +38,11 @@ fn cookie_list(app: AppHandle, workspace_id: String) -> Result<CookieSnapshot, S
 }
 
 #[tauri::command]
-fn cookie_delete(app: AppHandle, workspace_id: String, filter: CookieFilter) -> Result<usize, String> {
+fn cookie_delete(
+    app: AppHandle,
+    workspace_id: String,
+    filter: CookieFilter,
+) -> Result<usize, String> {
     app.state::<JarManager>().remove(&workspace_id, &filter)
 }
 
@@ -123,7 +127,6 @@ fn export_path(chosen: PathBuf, extensions: &[String]) -> PathBuf {
     }
     path
 }
-
 
 #[tauri::command]
 async fn pick_file() -> Result<Option<String>, String> {
@@ -264,7 +267,9 @@ mod tests {
 
     // Loopback only; the test binary never starts Tauri or loads a workspace.
     // Accepts text or raw bytes so binary-body tests can serve exact payloads.
-    fn serve(response: impl Into<Vec<u8>> + Send + 'static) -> (String, thread::JoinHandle<String>) {
+    fn serve(
+        response: impl Into<Vec<u8>> + Send + 'static,
+    ) -> (String, thread::JoinHandle<String>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}/", listener.local_addr().unwrap());
         let handle = thread::spawn(move || {
@@ -308,7 +313,9 @@ mod tests {
                 received.extend_from_slice(&buffer[..count]);
             }
             stream
-                .write_all(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n")
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n",
+                )
                 .unwrap();
             for chunk in chunks {
                 write!(stream, "{:x}\r\n", chunk.len()).unwrap();
@@ -363,7 +370,10 @@ mod tests {
         assert_eq!(b64_decode(&body_b64).unwrap(), bytes);
         assert!(response.body.contains('\u{FFFD}')); // the lossy view still renders
 
-        let (url, server) = serve("HTTP/1.1 200 OK\r\ncontent-type: text/plain\r\ncontent-length: 5\r\n\r\nhello".to_string());
+        let (url, server) = serve(
+            "HTTP/1.1 200 OK\r\ncontent-type: text/plain\r\ncontent-length: 5\r\n\r\nhello"
+                .to_string(),
+        );
         let mut payload = request();
         payload.url = url;
         let response = postlite_core::send(payload).await;
@@ -388,8 +398,7 @@ mod tests {
 
     #[test]
     fn snake_case_settings_override_defaults_independently() {
-        let partial: HttpSettings =
-            serde_json::from_value(json!({"disable_cache": true})).unwrap();
+        let partial: HttpSettings = serde_json::from_value(json!({"disable_cache": true})).unwrap();
         assert!(partial.disable_cache);
         assert_eq!(partial.request_timeout_ms, 60_000);
         assert!(partial.follow_redirects);
@@ -442,7 +451,10 @@ mod tests {
                 );
                 let response = run_request(payload, &Ctx::no_jar()).await;
                 assert_eq!(response.status, 0);
-                assert!(response.error.unwrap().starts_with(field), "{field}={value}");
+                assert!(
+                    response.error.unwrap().starts_with(field),
+                    "{field}={value}"
+                );
                 assert_eq!(response.size_bytes, 0);
                 assert!(response.body.is_empty());
             }
@@ -466,7 +478,8 @@ mod tests {
             if let Some(settings) = settings {
                 payload["settings"] = settings;
             }
-            let response = run_request(serde_json::from_value(payload).unwrap(), &Ctx::no_jar()).await;
+            let response =
+                run_request(serde_json::from_value(payload).unwrap(), &Ctx::no_jar()).await;
             assert!(response.error.is_none(), "{:?}", response.error);
             assert_eq!(response.status, 200);
             assert_eq!(response.size_bytes, size);
@@ -482,13 +495,17 @@ mod tests {
         let (url, server) = serve_chunked(vec![vec![0xff; 512], vec![0xff; 512], vec![0x00]]);
         let mut payload = request();
         payload.url = url;
-        payload.settings = Some(serde_json::from_value(json!({"max_response_size_kb": 1})).unwrap());
+        payload.settings =
+            Some(serde_json::from_value(json!({"max_response_size_kb": 1})).unwrap());
         let response = run_request(payload, &Ctx::no_jar()).await;
         server.join().unwrap();
         assert!(response.error.is_none(), "{:?}", response.error);
         assert_eq!(response.size_bytes, 1025);
         assert!(response.truncated);
-        assert_eq!(b64_decode(response.body_b64.as_deref().unwrap()).unwrap(), expected);
+        assert_eq!(
+            b64_decode(response.body_b64.as_deref().unwrap()).unwrap(),
+            expected
+        );
     }
 
     #[tokio::test]
@@ -541,8 +558,7 @@ mod tests {
     #[tokio::test]
     async fn disable_cache_replaces_all_existing_values_only_when_enabled() {
         for disable_cache in [false, true] {
-            let (url, server) =
-                serve("HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n");
+            let (url, server) = serve("HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n");
             let mut payload = request();
             payload.url = url;
             payload.settings = Some(HttpSettings {
@@ -644,9 +660,8 @@ mod tests {
                 ..HttpSettings::default()
             }),
         ] {
-            let (destination, final_server) = serve(
-                "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
-            );
+            let (destination, final_server) =
+                serve("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
             let (url, redirect_server) = serve(format!(
                 "HTTP/1.1 302 Found\r\nLocation: {destination}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
             ));
@@ -675,7 +690,11 @@ mod tests {
     }
 
     fn manual(url: &str, bypass: &str) -> ProxySettings {
-        ProxySettings { mode: "manual".into(), url: url.into(), bypass: bypass.into() }
+        ProxySettings {
+            mode: "manual".into(),
+            url: url.into(),
+            bypass: bypass.into(),
+        }
     }
 
     #[test]
@@ -684,16 +703,25 @@ mod tests {
         assert!(HttpSettings::default().validate().is_ok());
 
         let environment = HttpSettings {
-            proxy: Some(ProxySettings { mode: "environment".into(), ..Default::default() }),
+            proxy: Some(ProxySettings {
+                mode: "environment".into(),
+                ..Default::default()
+            }),
             ..Default::default()
         };
         assert!(environment.validate().is_ok());
 
         let unknown = HttpSettings {
-            proxy: Some(ProxySettings { mode: "system".into(), ..Default::default() }),
+            proxy: Some(ProxySettings {
+                mode: "system".into(),
+                ..Default::default()
+            }),
             ..Default::default()
         };
-        assert!(unknown.validate().is_err(), "only manual and environment exist");
+        assert!(
+            unknown.validate().is_err(),
+            "only manual and environment exist"
+        );
 
         let empty_url = HttpSettings {
             proxy: Some(manual("   ", "")),
@@ -705,14 +733,20 @@ mod tests {
             proxy: Some(manual("not a url", "")),
             ..Default::default()
         };
-        assert!(malformed.validate().is_err(), "a bad url is an error before sending");
+        assert!(
+            malformed.validate().is_err(),
+            "a bad url is an error before sending"
+        );
     }
 
     #[test]
     fn manual_proxy_builds_with_bypass_and_credentials() {
         let resolved = resolve_proxy(
             Some(&manual("http://127.0.0.1:8888", "localhost,.internal")),
-            Some(&ProxyCredentials { username: "u".into(), password: "p".into() }),
+            Some(&ProxyCredentials {
+                username: "u".into(),
+                password: "p".into(),
+            }),
             &fake_env(Vec::<(String, String)>::new()),
             "http://example.com/",
         )
@@ -741,28 +775,64 @@ mod tests {
 
     #[test]
     fn environment_proxy_is_case_insensitive_and_falls_back_to_all() {
-        let settings = ProxySettings { mode: "environment".into(), ..Default::default() };
+        let settings = ProxySettings {
+            mode: "environment".into(),
+            ..Default::default()
+        };
         let empty = fake_env(Vec::<(String, String)>::new());
 
         // Uppercase scheme var for an https target.
         let upper = fake_env([("HTTPS_PROXY", "http://upper:1")]);
-        assert!(resolve_proxy(Some(&settings), None, &upper, "https://example.com/").unwrap().proxy.is_some());
+        assert!(
+            resolve_proxy(Some(&settings), None, &upper, "https://example.com/")
+                .unwrap()
+                .proxy
+                .is_some()
+        );
         // Lowercase alone is enough.
         let lower = fake_env([("https_proxy", "http://lower:2")]);
-        assert!(resolve_proxy(Some(&settings), None, &lower, "https://example.com/").unwrap().proxy.is_some());
+        assert!(
+            resolve_proxy(Some(&settings), None, &lower, "https://example.com/")
+                .unwrap()
+                .proxy
+                .is_some()
+        );
         // An http target reads HTTP_PROXY, not HTTPS_PROXY.
         let http_only = fake_env([("HTTP_PROXY", "http://http:3")]);
-        assert!(resolve_proxy(Some(&settings), None, &http_only, "http://example.com/").unwrap().proxy.is_some());
-        assert!(resolve_proxy(Some(&settings), None, &http_only, "https://example.com/").unwrap().proxy.is_none());
+        assert!(
+            resolve_proxy(Some(&settings), None, &http_only, "http://example.com/")
+                .unwrap()
+                .proxy
+                .is_some()
+        );
+        assert!(
+            resolve_proxy(Some(&settings), None, &http_only, "https://example.com/")
+                .unwrap()
+                .proxy
+                .is_none()
+        );
         // ALL_PROXY is the fallback when the scheme var is absent.
         let all = fake_env([("all_proxy", "http://all:4")]);
-        assert!(resolve_proxy(Some(&settings), None, &all, "http://example.com/").unwrap().proxy.is_some());
-        assert!(resolve_proxy(Some(&settings), None, &empty, "https://example.com/").unwrap().proxy.is_none());
+        assert!(
+            resolve_proxy(Some(&settings), None, &all, "http://example.com/")
+                .unwrap()
+                .proxy
+                .is_some()
+        );
+        assert!(
+            resolve_proxy(Some(&settings), None, &empty, "https://example.com/")
+                .unwrap()
+                .proxy
+                .is_none()
+        );
     }
 
     #[test]
     fn environment_with_nothing_set_goes_direct_and_says_so() {
-        let settings = ProxySettings { mode: "environment".into(), ..Default::default() };
+        let settings = ProxySettings {
+            mode: "environment".into(),
+            ..Default::default()
+        };
         let resolved = resolve_proxy(
             Some(&settings),
             None,
@@ -774,16 +844,21 @@ mod tests {
         assert_eq!(resolved.note.as_deref(), Some("no proxy in environment"));
 
         // No proxy setting at all is direct and silent.
-        let none = resolve_proxy(None, None, &fake_env(Vec::<(String, String)>::new()), "http://example.com/").unwrap();
+        let none = resolve_proxy(
+            None,
+            None,
+            &fake_env(Vec::<(String, String)>::new()),
+            "http://example.com/",
+        )
+        .unwrap();
         assert!(none.proxy.is_none());
         assert_eq!(none.note, None);
     }
 
     #[tokio::test]
     async fn a_manual_proxy_receives_the_request_and_its_credentials() {
-        let (proxy_url, proxy_server) = serve(
-            "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
-        );
+        let (proxy_url, proxy_server) =
+            serve("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
         let mut payload = request();
         // A target that is never resolved: the proxy intercepts it.
         payload.url = "http://example.com/some/path".into();
@@ -793,7 +868,10 @@ mod tests {
         });
         let ctx = Ctx {
             jar: None,
-            proxy_credentials: Some(ProxyCredentials { username: "u".into(), password: "p".into() }),
+            proxy_credentials: Some(ProxyCredentials {
+                username: "u".into(),
+                password: "p".into(),
+            }),
             env: system_env(),
         };
         let response = run_request(payload, &ctx).await;
@@ -803,15 +881,22 @@ mod tests {
 
         let received = proxy_server.join().unwrap();
         // Absolute-form request line proves it went through the proxy, not direct.
-        assert!(received.starts_with("GET http://example.com/some/path"), "{received}");
-        assert!(received.to_ascii_lowercase().contains("proxy-authorization: basic"), "{received}");
+        assert!(
+            received.starts_with("GET http://example.com/some/path"),
+            "{received}"
+        );
+        assert!(
+            received
+                .to_ascii_lowercase()
+                .contains("proxy-authorization: basic"),
+            "{received}"
+        );
     }
 
     #[tokio::test]
     async fn a_bypassed_host_goes_direct_not_through_the_proxy() {
-        let (target_url, target_server) = serve(
-            "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
-        );
+        let (target_url, target_server) =
+            serve("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
         let proxy_listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let proxy_url = format!("http://{}/", proxy_listener.local_addr().unwrap());
         proxy_listener.set_nonblocking(true).unwrap();
@@ -827,37 +912,58 @@ mod tests {
         assert_eq!(response.body, "ok");
 
         let received = target_server.join().unwrap();
-        assert!(received.starts_with("GET /"), "a direct request uses a relative URI: {received}");
-        assert!(proxy_listener.accept().is_err(), "the bypassed host reached the proxy");
+        assert!(
+            received.starts_with("GET /"),
+            "a direct request uses a relative URI: {received}"
+        );
+        assert!(
+            proxy_listener.accept().is_err(),
+            "the bypassed host reached the proxy"
+        );
     }
 
     #[tokio::test]
     async fn environment_prefers_uppercase_scheme_var_over_lowercase_and_all() {
-        let (upper_url, upper_server) = serve(
-            "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
-        );
+        let (upper_url, upper_server) =
+            serve("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
         let lower = TcpListener::bind("127.0.0.1:0").unwrap();
         lower.set_nonblocking(true).unwrap();
         let all = TcpListener::bind("127.0.0.1:0").unwrap();
         all.set_nonblocking(true).unwrap();
         let env = fake_env(vec![
             ("HTTP_PROXY".to_string(), upper_url),
-            ("http_proxy".to_string(), format!("http://{}/", lower.local_addr().unwrap())),
-            ("ALL_PROXY".to_string(), format!("http://{}/", all.local_addr().unwrap())),
+            (
+                "http_proxy".to_string(),
+                format!("http://{}/", lower.local_addr().unwrap()),
+            ),
+            (
+                "ALL_PROXY".to_string(),
+                format!("http://{}/", all.local_addr().unwrap()),
+            ),
         ]);
 
         let mut payload = request();
         payload.url = "http://example.com/".into();
         payload.settings = Some(HttpSettings {
-            proxy: Some(ProxySettings { mode: "environment".into(), ..Default::default() }),
+            proxy: Some(ProxySettings {
+                mode: "environment".into(),
+                ..Default::default()
+            }),
             ..Default::default()
         });
-        let ctx = Ctx { jar: None, proxy_credentials: None, env };
+        let ctx = Ctx {
+            jar: None,
+            proxy_credentials: None,
+            env,
+        };
         let response = run_request(payload, &ctx).await;
         assert!(response.error.is_none(), "{:?}", response.error);
 
         let received = upper_server.join().unwrap();
-        assert!(received.starts_with("GET http://example.com/"), "{received}");
+        assert!(
+            received.starts_with("GET http://example.com/"),
+            "{received}"
+        );
         assert!(lower.accept().is_err(), "lowercase var won over uppercase");
         assert!(all.accept().is_err(), "ALL_PROXY won over the scheme var");
     }
@@ -879,8 +985,14 @@ mod tests {
         let proxy = &value["settings"]["request"]["proxy"];
         assert_eq!(proxy["mode"], "manual");
         assert_eq!(proxy["url"], "http://p:1");
-        assert!(proxy.get("username").is_none(), "proxy username must not be saved");
-        assert!(proxy.get("password").is_none(), "proxy password must not be saved");
+        assert!(
+            proxy.get("username").is_none(),
+            "proxy username must not be saved"
+        );
+        assert!(
+            proxy.get("password").is_none(),
+            "proxy password must not be saved"
+        );
         // Request auth is a different secret with a different home; it stays.
         let basic = &value["collections"][0]["requests"][0]["auth"]["basic"];
         assert_eq!(basic["username"], "alice");
@@ -950,7 +1062,11 @@ mod tests {
         payload.url = url;
         let response = run_request(
             payload,
-            &Ctx { jar: Some(jar.clone()), proxy_credentials: None, env: system_env() },
+            &Ctx {
+                jar: Some(jar.clone()),
+                proxy_credentials: None,
+                env: system_env(),
+            },
         )
         .await;
         assert!(response.error.is_none(), "{:?}", response.error);
@@ -968,14 +1084,23 @@ mod tests {
     #[test]
     fn export_path_appends_filter_extension_only_to_bare_names() {
         let json = vec!["json".to_string()];
-        assert_eq!(export_path(PathBuf::from("/tmp/backup.json"), &json), PathBuf::from("/tmp/backup.json"));
-        assert_eq!(export_path(PathBuf::from("/tmp/backup"), &json), PathBuf::from("/tmp/backup.json"));
+        assert_eq!(
+            export_path(PathBuf::from("/tmp/backup.json"), &json),
+            PathBuf::from("/tmp/backup.json")
+        );
+        assert_eq!(
+            export_path(PathBuf::from("/tmp/backup"), &json),
+            PathBuf::from("/tmp/backup.json")
+        );
         assert_eq!(
             export_path(PathBuf::from("/tmp/archive.tar"), &json),
             PathBuf::from("/tmp/archive.tar"),
             "an extension the user typed stays untouched"
         );
-        assert_eq!(export_path(PathBuf::from("/tmp/noext"), &[]), PathBuf::from("/tmp/noext"));
+        assert_eq!(
+            export_path(PathBuf::from("/tmp/noext"), &[]),
+            PathBuf::from("/tmp/noext")
+        );
     }
 
     #[test]
@@ -983,8 +1108,14 @@ mod tests {
         let (name, mime) = file_part_meta(std::path::Path::new("/tmp/Avatar.PNG"));
         assert_eq!(name, "Avatar.PNG");
         assert_eq!(mime, "image/png");
-        assert_eq!(file_part_meta(std::path::Path::new("/tmp/data.json")).1, "application/json");
-        assert_eq!(file_part_meta(std::path::Path::new("/tmp/noext")).1, "application/octet-stream");
+        assert_eq!(
+            file_part_meta(std::path::Path::new("/tmp/data.json")).1,
+            "application/json"
+        );
+        assert_eq!(
+            file_part_meta(std::path::Path::new("/tmp/noext")).1,
+            "application/octet-stream"
+        );
         assert_eq!(file_part_meta(std::path::Path::new("/")).0, "file");
     }
 
@@ -998,8 +1129,12 @@ mod tests {
         let url = format!("http://{}/", listener.local_addr().unwrap());
         let server = thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
-            stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-            stream.set_write_timeout(Some(Duration::from_secs(5))).unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            stream
+                .set_write_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
             let mut received = Vec::new();
             let mut buffer = [0; 4096];
             while !received.windows(4).any(|bytes| bytes == b"\r\n\r\n") {
@@ -1035,25 +1170,47 @@ mod tests {
         payload.method = "POST".into();
         payload.url = url;
         payload.form = vec![
-            FormPair { key: "note".into(), value: "hello".into(), kind: String::new() },
+            FormPair {
+                key: "note".into(),
+                value: "hello".into(),
+                kind: String::new(),
+            },
             FormPair {
                 key: "upload".into(),
                 value: file.to_string_lossy().into_owned(),
                 kind: "file".into(),
             },
-            FormPair { key: "skipped".into(), value: "  ".into(), kind: "file".into() },
+            FormPair {
+                key: "skipped".into(),
+                value: "  ".into(),
+                kind: "file".into(),
+            },
         ];
         let response = run_request(payload, &Ctx::no_jar()).await;
         assert!(response.error.is_none(), "{:?}", response.error);
         assert_eq!(response.status, 200);
         let (head, body) = server.join().unwrap();
-        assert!(head.to_ascii_lowercase().contains("multipart/form-data; boundary="), "{head}");
+        assert!(
+            head.to_ascii_lowercase()
+                .contains("multipart/form-data; boundary="),
+            "{head}"
+        );
         let body = String::from_utf8_lossy(&body);
         assert!(body.contains("name=\"note\"\r\n\r\nhello"), "{body}");
-        assert!(body.contains("name=\"upload\"; filename=\"avatar.png\""), "{body}");
-        assert!(body.to_ascii_lowercase().contains("content-type: image/png"), "{body}");
+        assert!(
+            body.contains("name=\"upload\"; filename=\"avatar.png\""),
+            "{body}"
+        );
+        assert!(
+            body.to_ascii_lowercase()
+                .contains("content-type: image/png"),
+            "{body}"
+        );
         assert!(body.contains("fake-png-bytes"), "{body}");
-        assert!(!body.contains("name=\"skipped\""), "file rows without a path are not sent");
+        assert!(
+            !body.contains("name=\"skipped\""),
+            "file rows without a path are not sent"
+        );
     }
 
     #[tokio::test]
