@@ -243,7 +243,7 @@ impl RunnerDialog {
                     let entry = &mut dialog.state.entries[index];
                     entry.results = results;
                     entry.error = result.as_ref().err().cloned();
-                    entry.response = result.ok();
+                    entry.response = result.ok().map(runner::retain_response);
                     entry.status = if runner::entry_failed(entry) {
                         RunnerStatus::Failed
                     } else {

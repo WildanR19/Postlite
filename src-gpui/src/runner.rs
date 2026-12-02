@@ -5,6 +5,33 @@ use serde_json::{Value, json};
 use crate::http;
 use crate::scripts::TestResult;
 
+/// Body bytes a finished runner entry keeps. The runner renders metadata only; retaining a full
+/// response for every iteration would pin as many bodies as the run has iterations.
+pub const BODY_PREVIEW_BYTES: usize = 16 * 1024;
+
+/// Reduce a completed response to what the runner shows: metadata, test results, and a bounded text
+/// preview. Binary bodies and the pretty-printed copy are dropped, matching the webview runner's
+/// snapshot so long data-driven runs stay bounded.
+pub fn retain_response(mut response: http::Response) -> http::Response {
+    if response.wire.body.as_bytes().len() > BODY_PREVIEW_BYTES {
+        let cut = response.wire.body.floor_char_boundary(BODY_PREVIEW_BYTES);
+        response.wire.body.truncate(cut);
+        response
+            .wire
+            .body
+            .push_str("\n… (body preview limited to 16 KiB)");
+    }
+    if response.wire.truncated {
+        response
+            .wire
+            .body
+            .push_str("\n… (response truncated by size limit)");
+    }
+    response.wire.body_b64 = None;
+    response.pretty = None;
+    response
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum RunnerStatus {
     Pending,
@@ -657,5 +684,70 @@ mod runner_tests {
         assert!(xml.contains("name=\"http_status\""));
         assert!(xml.contains("2 · Five"));
         assert!(xml.contains("<testcase name=\"skipped\"><skipped /></testcase>"));
+    }
+
+    #[test]
+    fn finished_entries_keep_a_bounded_body_preview() {
+        let mut original = response(200, None, false);
+        original.wire.body = "x".repeat(BODY_PREVIEW_BYTES * 2);
+        original.wire.body_b64 = Some("eHg=".into());
+        original.wire.size_bytes = BODY_PREVIEW_BYTES * 2;
+        original.pretty = Some("pretty copy".into());
+
+        let kept = retain_response(original);
+
+        assert_eq!(kept.wire.size_bytes, BODY_PREVIEW_BYTES * 2);
+        assert_eq!(
+            kept.wire.body,
+            format!(
+                "{}\n… (body preview limited to 16 KiB)",
+                "x".repeat(BODY_PREVIEW_BYTES)
+            )
+        );
+        assert!(kept.wire.body_b64.is_none());
+        assert!(kept.pretty.is_none());
+    }
+
+    #[test]
+    fn a_short_body_is_kept_verbatim() {
+        let mut original = response(200, None, false);
+        original.wire.body = "hello".into();
+
+        let kept = retain_response(original);
+
+        assert_eq!(kept.wire.body, "hello");
+    }
+
+    #[test]
+    fn a_capped_response_keeps_its_size_limit_note() {
+        let mut original = response(200, None, false);
+        original.wire.body = "hello".into();
+        original.wire.truncated = true;
+
+        let kept = retain_response(original);
+
+        assert_eq!(
+            kept.wire.body,
+            "hello\n… (response truncated by size limit)"
+        );
+    }
+
+    #[test]
+    fn the_preview_cuts_on_a_character_boundary() {
+        let mut original = response(200, None, false);
+        original.wire.body = format!("a{}", "é".repeat(BODY_PREVIEW_BYTES));
+
+        let kept = retain_response(original);
+
+        assert!(
+            kept.wire
+                .body
+                .starts_with(&format!("a{}", "é".repeat(8_191)))
+        );
+        assert!(
+            kept.wire
+                .body
+                .ends_with("… (body preview limited to 16 KiB)")
+        );
     }
 }
