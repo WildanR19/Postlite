@@ -399,8 +399,16 @@ mod tests {
         let import = import("curl 'https://example.test/path?next=/a?b=c#details'").unwrap();
         assert_eq!(import.request["url"], "https://example.test/path#details");
         assert_eq!(import.request["params"][0]["value"], "/a?b=c");
-        let sent =
-            crate::prepare::prepare(&import.request, None, &[], None, &Value::Null, "").unwrap();
+        let sent = crate::prepare::prepare(
+            &import.request,
+            None,
+            &[],
+            None,
+            &Value::Null,
+            "",
+            &std::collections::BTreeMap::new(),
+        )
+        .unwrap();
         assert_eq!(
             sent["url"],
             "https://example.test/path?next=%2Fa%3Fb%3Dc#details"

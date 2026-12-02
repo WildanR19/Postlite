@@ -1,4 +1,9 @@
-use std::{borrow::Cow, collections::HashMap, fmt::Write, sync::LazyLock};
+use std::{
+    borrow::Cow,
+    collections::{BTreeMap, HashMap},
+    fmt::Write,
+    sync::LazyLock,
+};
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use chrono::{SecondsFormat, Utc};
@@ -17,7 +22,7 @@ static PATH_VARIABLE: LazyLock<Regex> =
 static REPEATED_SLASHES: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"/{2,}").expect("literal repeated slash regex"));
 
-type Vars<'a> = HashMap<&'a str, Cow<'a, str>>;
+type Vars<'a> = HashMap<String, Cow<'a, str>>;
 type Pairs = Vec<(String, String)>;
 
 /// Build the existing desktop transport payload from the saved request and its parent scopes.
@@ -30,6 +35,7 @@ pub fn prepare(
     environment: Option<&Value>,
     settings: &Value,
     workspace_id: &str,
+    overrides: &BTreeMap<String, String>,
 ) -> Result<Value, String> {
     prepare_impl(
         request,
@@ -39,7 +45,30 @@ pub fn prepare(
         settings,
         workspace_id,
         false,
+        overrides,
     )
+}
+
+pub fn collect_vars(
+    request: &Value,
+    collection: Option<&Value>,
+    ancestors: &[&Value],
+    environment: Option<&Value>,
+    workspace_id: &str,
+) -> BTreeMap<String, String> {
+    let _ = (request, workspace_id);
+    collection
+        .into_iter()
+        .chain(environment.filter(|_| collection.is_some()))
+        .chain(ancestors.iter().copied())
+        .flat_map(|node| enabled_rows(&node["variables"]))
+        .map(|row| {
+            (
+                trim(text(&row["key"], "")).to_owned(),
+                value_string(&row["value"]).into_owned(),
+            )
+        })
+        .collect()
 }
 
 pub fn preview(
@@ -58,6 +87,7 @@ pub fn preview(
         settings,
         workspace_id,
         true,
+        &BTreeMap::new(),
     )
 }
 
@@ -118,31 +148,24 @@ fn prepare_impl(
     settings: &Value,
     workspace_id: &str,
     preview: bool,
+    overrides: &BTreeMap<String, String>,
 ) -> Result<Value, String> {
     let url = text(&request["url"], "");
     if trim(url).is_empty() {
         return Err("URL is required".into());
     }
 
-    let parents = collection.into_iter().chain(ancestors.iter().copied());
     let auth = auth_owner(request, collection, ancestors)
         .map(|owner| &owner["auth"])
         .unwrap_or(&Value::Null);
-    if !preview
-        && parents
-            .chain([request])
-            .any(|node| !trim(text(&node["scripts"]["pre"], "")).is_empty())
-    {
-        return Err("Pre-request scripts are not yet available in the GPUI build".into());
-    }
 
-    let mut vars = collection
+    let mut vars = collect_vars(request, collection, ancestors, environment, workspace_id)
         .into_iter()
-        .chain(environment.filter(|_| collection.is_some()))
-        .chain(ancestors.iter().copied())
-        .flat_map(|node| enabled_rows(&node["variables"]))
-        .map(|row| (trim(text(&row["key"], "")), value_string(&row["value"])))
+        .map(|(key, value)| (key, Cow::Owned(value)))
         .collect::<Vars<'_>>();
+    for (key, value) in overrides {
+        vars.insert(key.clone(), Cow::Owned(value.clone()));
+    }
     if preview {
         for (key, literal) in [
             ("$guid", "{{$guid}}"),
@@ -150,7 +173,7 @@ fn prepare_impl(
             ("$isoTimestamp", "{{$isoTimestamp}}"),
             ("$randomInt", "{{$randomInt}}"),
         ] {
-            vars.entry(key).or_insert(Cow::Borrowed(literal));
+            vars.entry(key.to_owned()).or_insert(Cow::Borrowed(literal));
         }
     }
 
@@ -501,8 +524,13 @@ fn request_settings(settings: &Value, workspace_id: &str) -> Value {
 
 #[cfg(test)]
 mod tests {
-    use super::{oauth_config, prepare};
+    use super::{collect_vars, oauth_config, prepare};
     use serde_json::{Value, json};
+    use std::collections::BTreeMap;
+
+    fn no_overrides() -> BTreeMap<String, String> {
+        BTreeMap::new()
+    }
 
     // Expected IPC payloads recorded from ui/app.js's executeRequest with a mock invoke.
     #[test]
@@ -546,6 +574,7 @@ mod tests {
             Some(&environment),
             &settings,
             "workspace-1",
+            &no_overrides(),
         )
         .unwrap();
 
@@ -578,7 +607,16 @@ mod tests {
                 {"key": "badFile", "value": " ", "type": "file"}, {"key": "disabled", "enabled": false, "value": "bad"}
             ]}
         });
-        let prepared = prepare(&request, None, &[], None, &Value::Null, "workspace-1").unwrap();
+        let prepared = prepare(
+            &request,
+            None,
+            &[],
+            None,
+            &Value::Null,
+            "workspace-1",
+            &no_overrides(),
+        )
+        .unwrap();
         assert_eq!(
             prepared["url"],
             "https://example.test/data?p*=test%20~&api%20key=a!%20~"
@@ -605,7 +643,16 @@ mod tests {
                 {"key": "upload", "value": "/tmp/synthetic.txt", "type": "file"},
                 {"key": "skip", "value": " ", "type": "file"}, {"key": "disabled", "enabled": false, "value": "bad"}]}
         });
-        let prepared = prepare(&request, None, &[], None, &Value::Null, "workspace-1").unwrap();
+        let prepared = prepare(
+            &request,
+            None,
+            &[],
+            None,
+            &Value::Null,
+            "workspace-1",
+            &no_overrides(),
+        )
+        .unwrap();
         assert_eq!(prepared["body"], "");
         assert_eq!(
             prepared["form"],
@@ -628,7 +675,16 @@ mod tests {
             "headers": [{"key": "Authorization", "value": "manual"}],
             "auth": {"type": "bearer", "bearer": {"token": "token"}}
         });
-        let headers = prepare(&request, None, &[], None, &Value::Null, "workspace-1").unwrap();
+        let headers = prepare(
+            &request,
+            None,
+            &[],
+            None,
+            &Value::Null,
+            "workspace-1",
+            &no_overrides(),
+        )
+        .unwrap();
         assert_eq!(
             headers["headers"],
             json!([
@@ -644,7 +700,16 @@ mod tests {
         }});
         let collection = json!({"variables": [{"key": "$timestamp", "value": "override"}]});
 
-        let prepared = prepare(&request, Some(&collection), &[], None, &Value::Null, "w").unwrap();
+        let prepared = prepare(
+            &request,
+            Some(&collection),
+            &[],
+            None,
+            &Value::Null,
+            "w",
+            &no_overrides(),
+        )
+        .unwrap();
         let raw = prepared["body"].as_str().unwrap();
         let parts = raw.split('|').collect::<Vec<_>>();
         assert_eq!(parts.len(), 4);
@@ -669,9 +734,16 @@ mod tests {
         );
         let folder = json!({"scripts": {"pre": "  pm.request.method = 'POST';  "}});
         assert!(
-            prepare(&request, None, &[&folder], None, &Value::Null, "w")
-                .unwrap_err()
-                .contains("Pre-request scripts")
+            prepare(
+                &request,
+                None,
+                &[&folder],
+                None,
+                &Value::Null,
+                "w",
+                &no_overrides()
+            )
+            .is_ok()
         );
 
         let settings = json!({"request": {"defaultMethod": "QUERY", "requestTimeoutMs": 0,
@@ -683,6 +755,7 @@ mod tests {
             None,
             &settings,
             "w",
+            &no_overrides(),
         )
         .unwrap();
         assert_eq!(prepared["method"], "QUERY");
@@ -694,5 +767,32 @@ mod tests {
         assert_eq!(prepared["settings"]["max_redirects"], 7);
         assert_eq!(prepared["settings"]["max_response_size_kb"], 2_000);
         assert_eq!(prepared["settings"]["proxy"], Value::Null);
+    }
+
+    #[test]
+    fn overrides_win_over_document_scopes() {
+        let request = json!({"url": "https://{{host}}/{{path}}"});
+        let collection = json!({"variables": [
+            {"key": "host", "value": "collection.test"},
+            {"key": "path", "value": "from-collection"}
+        ]});
+        let mut overrides = BTreeMap::new();
+        overrides.insert("host".to_owned(), "script.test".to_owned());
+
+        let prepared = prepare(
+            &request,
+            Some(&collection),
+            &[],
+            None,
+            &Value::Null,
+            "w",
+            &overrides,
+        )
+        .unwrap();
+        assert_eq!(prepared["url"], "https://script.test/from-collection");
+        assert_eq!(
+            collect_vars(&request, Some(&collection), &[], None, "w")["host"],
+            "collection.test"
+        );
     }
 }

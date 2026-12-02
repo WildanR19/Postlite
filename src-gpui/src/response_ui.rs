@@ -310,6 +310,7 @@ fn example_response(example: &Value) -> Response {
             error: None,
             note: example["note"].as_str().map(str::to_owned),
         },
+        tests: Vec::new(),
     }
 }
 

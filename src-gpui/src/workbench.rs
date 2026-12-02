@@ -124,6 +124,7 @@ pub(super) struct Workbench {
     save_timer: Option<Task<()>>,
     closing: Option<AnyWindowHandle>,
     results: HashMap<RequestKey, Result<http::Response, String>>,
+    test_results: HashMap<RequestKey, Vec<crate::scripts::TestResult>>,
     pending: HashMap<RequestKey, uuid::Uuid>,
     focus: gpui::FocusHandle,
     _subscriptions: Vec<Subscription>,
@@ -252,6 +253,7 @@ impl Workbench {
             save_timer: None,
             closing: None,
             results: HashMap::new(),
+            test_results: HashMap::new(),
             pending: HashMap::new(),
             focus: cx.focus_handle(),
             _subscriptions: vec![enter, search_change, find_enter, system_theme],
@@ -671,37 +673,27 @@ impl Workbench {
             return;
         };
         let located = workspace.find_request(&key.1);
-        let collection = located.as_ref().map(|item| item.collection);
+        let collection = located.as_ref().map(|item| item.collection.clone());
         let ancestors = located
             .as_ref()
-            .map(|item| item.ancestors.as_slice())
+            .map(|item| {
+                item.ancestors
+                    .iter()
+                    .map(|node| (*node).clone())
+                    .collect::<Vec<_>>()
+            })
             .unwrap_or_default();
-        let environment = collection.and_then(|item| self.bound_environment(item));
-        let prepared = prepare::prepare(
-            &request,
-            collection,
-            ancestors,
-            environment,
-            &self.doc.settings,
-            &workspace.id,
-        )
-        .and_then(|payload| {
-            prepare::oauth_config(&request, collection, ancestors, &workspace.id)
-                .map(|oauth| (payload, oauth))
-        });
-        let (payload, oauth) = match prepared {
-            Ok(prepared) => prepared,
-            Err(error) => {
-                let outcome = Err(error);
-                if history::record(self.workspace_mut(), &request, &outcome) {
-                    self.changed(cx);
-                }
-                self.results.insert(key, outcome);
-                self.refresh_body(window, cx);
-                cx.notify();
-                return;
-            }
-        };
+        let environment = collection
+            .as_ref()
+            .and_then(|item| self.bound_environment(item))
+            .cloned();
+        let oauth_parents = ancestors.iter().collect::<Vec<_>>();
+        let settings = self.doc.settings.clone();
+        let workspace_id = workspace.id.clone();
+        let oauth =
+            prepare::oauth_config(&request, collection.as_ref(), &oauth_parents, &workspace_id)
+                .ok()
+                .flatten();
 
         // Each dispatch carries a generation. A closed and reopened tab can share its saved
         // request ID with the old tab while the old request is still finishing.
@@ -715,11 +707,29 @@ impl Workbench {
         }
         cx.notify();
         let session = self.session.clone();
-        let job = http::runtime().map(|runtime| runtime.spawn(session.dispatch(payload, oauth)));
+        let job_request = request.clone();
+        let job = http::runtime().map(|runtime| {
+            runtime.spawn(async move {
+                let parent_refs = ancestors.iter().collect::<Vec<_>>();
+                crate::scripts::execute_one(
+                    session,
+                    &job_request,
+                    collection.as_ref(),
+                    &parent_refs,
+                    environment.as_ref(),
+                    &settings,
+                    &workspace_id,
+                    None,
+                )
+                .await
+            })
+        });
         cx.spawn_in(window, async move |this, cx| {
-            let result = match job {
-                Ok(task) => task.await.unwrap_or_else(|error| Err(error.to_string())),
-                Err(error) => Err(error),
+            let (result, results, writes) = match job {
+                Ok(task) => task
+                    .await
+                    .unwrap_or_else(|error| (Err(error.to_string()), Vec::new(), Vec::new())),
+                Err(error) => (Err(error), Vec::new(), Vec::new()),
             };
             let _ = this.update_in(cx, |this, window, cx| {
                 if this.document_generation != document_generation {
@@ -729,18 +739,28 @@ impl Workbench {
                     this.refresh_cookies(cx);
                 }
 
+                let mut document_changed = false;
                 if let Some(workspace) = this
                     .doc
                     .workspaces
                     .iter_mut()
                     .find(|workspace| workspace.id == key.0)
-                    && history::record(workspace, &request, &result)
                 {
+                    document_changed |= history::record(workspace, &request, &result);
+                    if !writes.is_empty() {
+                        for write in &writes {
+                            let _ = crate::workspace_edit::apply_variable_write(workspace, write);
+                        }
+                        document_changed = true;
+                    }
+                }
+                if document_changed {
                     this.changed(cx);
                 }
                 if this.pending.get(&key) == Some(&generation) {
                     this.pending.remove(&key);
                     let is_active = this.active_key().as_ref() == Some(&key);
+                    this.test_results.insert(key.clone(), results);
                     this.results.insert(key, result);
                     if is_active {
                         this.refresh_body(window, cx);

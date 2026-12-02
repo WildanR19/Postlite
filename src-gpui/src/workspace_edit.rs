@@ -1,6 +1,7 @@
 use serde_json::{Value, json};
 use uuid::Uuid;
 
+use crate::scripts::{VariableScope, VariableWrite};
 use crate::workspace::Workspace;
 
 pub fn create_collection(workspace: &mut Workspace, name: &str) -> String {
@@ -161,6 +162,66 @@ pub(crate) fn find_node_mut<'a>(nodes: &'a mut [Value], id: &str) -> Option<&'a 
     None
 }
 
+pub fn apply_variable_write(
+    workspace: &mut Workspace,
+    write: &VariableWrite,
+) -> Result<(), String> {
+    let key = write.key.trim();
+    if key.is_empty() {
+        return Err(match write.scope {
+            VariableScope::Environment(_) => "Environment variable name is required.".to_owned(),
+            VariableScope::Collection(_) => "Collection variable name is required.".to_owned(),
+        });
+    }
+
+    let rows = match &write.scope {
+        VariableScope::Environment(name) => {
+            let Some(environment) = workspace
+                .environments
+                .iter_mut()
+                .find(|item| item["name"] == name.as_str())
+            else {
+                return Err(format!(
+                    "{name} has no environment bound; pick one in the top bar first."
+                ));
+            };
+            environment["variables"]
+                .as_array_mut()
+                .ok_or("Environment variables must be an array")?
+        }
+        VariableScope::Collection(name) => {
+            let index = workspace
+                .collections
+                .iter()
+                .position(|item| item["name"] == name.as_str())
+                .ok_or("This request has no collection to store collection variables in.")?;
+            workspace.collections[index]["variables"]
+                .as_array_mut()
+                .ok_or("Collection variables must be an array")?
+        }
+    };
+
+    if write.remove {
+        rows.retain(|row| row["key"].as_str().unwrap_or_default().trim() != key);
+        return Ok(());
+    }
+    if let Some(row) = rows
+        .iter_mut()
+        .find(|row| row["key"].as_str().unwrap_or_default().trim() == key)
+    {
+        row["value"] = json!(write.value);
+        row["secret"] = json!(false);
+    } else {
+        rows.push(json!({
+            "key": key,
+            "value": write.value,
+            "enabled": true,
+            "secret": false,
+        }));
+    }
+    Ok(())
+}
+
 fn remove_node(nodes: &mut Vec<Value>, id: &str) -> bool {
     if let Some(index) = nodes.iter().position(|node| has_id(node, id)) {
         nodes.remove(index);
@@ -304,6 +365,69 @@ mod tests {
         assert_eq!(workspace.tabs.len(), 2);
         assert_eq!(workspace.active_tab, Some(1));
         assert_eq!(workspace.tabs[1]["id"], "second");
+    }
+
+    #[test]
+    fn variable_writes_update_or_create_rows() {
+        use crate::scripts::{VariableScope, VariableWrite};
+
+        let mut workspace = Workspace::default();
+        workspace.collections = vec![json!({
+            "id": "c", "name": "API", "kind": "collection", "variables": [
+                {"key": "old", "value": "1", "enabled": true, "secret": false}
+            ], "items": []
+        })];
+        workspace.environments = vec![json!({
+            "id": "e", "name": "Team", "variables": [
+                {"key": "token", "value": "old", "enabled": true, "secret": true}
+            ]
+        })];
+
+        apply_variable_write(
+            &mut workspace,
+            &VariableWrite {
+                scope: VariableScope::Environment("Team".into()),
+                key: " token ".into(),
+                value: "{{token}}".into(),
+                remove: false,
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            workspace.environments[0]["variables"][0]["value"],
+            "{{token}}"
+        );
+        assert_eq!(workspace.environments[0]["variables"][0]["secret"], false);
+
+        apply_variable_write(
+            &mut workspace,
+            &VariableWrite {
+                scope: VariableScope::Collection("API".into()),
+                key: "new".into(),
+                value: "2".into(),
+                remove: false,
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            workspace.collections[0]["variables"][1],
+            json!({"key": "new", "value": "2", "enabled": true, "secret": false})
+        );
+
+        let error = apply_variable_write(
+            &mut workspace,
+            &VariableWrite {
+                scope: VariableScope::Environment("Missing".into()),
+                key: "k".into(),
+                value: "v".into(),
+                remove: false,
+            },
+        )
+        .unwrap_err();
+        assert_eq!(
+            error,
+            "Missing has no environment bound; pick one in the top bar first."
+        );
     }
 }
 

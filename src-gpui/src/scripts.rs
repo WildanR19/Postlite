@@ -609,6 +609,154 @@ fn execute_in_context(
     Ok(())
 }
 
+fn node_label(node: &Value) -> &str {
+    node["name"]
+        .as_str()
+        .filter(|name| !name.is_empty())
+        .unwrap_or("Request")
+}
+
+fn script_text<'a>(node: &'a Value, phase: &str) -> &'a str {
+    node["scripts"][phase].as_str().unwrap_or_default()
+}
+
+/// One request through the same pipeline as manual Send and the runner.
+pub async fn execute_one(
+    session: Arc<crate::http::Session>,
+    request: &Value,
+    collection: Option<&Value>,
+    ancestors: &[&Value],
+    environment: Option<&Value>,
+    settings: &Value,
+    workspace_id: &str,
+    data: Option<&BTreeMap<String, String>>,
+) -> (
+    Result<crate::http::Response, String>,
+    Vec<TestResult>,
+    Vec<VariableWrite>,
+) {
+    let request = request.clone();
+    let collection = collection.cloned();
+    let ancestors: Vec<Value> = ancestors.iter().map(|node| (*node).clone()).collect();
+    let environment = environment.cloned();
+    let settings = settings.clone();
+    let workspace_id = workspace_id.to_owned();
+    let parent_refs: Vec<&Value> = ancestors.iter().collect();
+
+    let mut vars: BTreeMap<String, String> = crate::prepare::collect_vars(
+        &request,
+        collection.as_ref(),
+        &parent_refs,
+        environment.as_ref(),
+        &workspace_id,
+    );
+    if let Some(rows) = data {
+        for (key, value) in rows {
+            vars.entry(key.clone()).or_insert_with(|| value.clone());
+        }
+    }
+
+    let environment_name = environment.as_ref().map(|value| node_label(value));
+    let collection_name = collection.as_ref().map(|value| node_label(value));
+    let has_environment = environment.is_some();
+    let has_collection = collection.is_some();
+    let deadline = Duration::from_secs(2);
+    let mut results = Vec::new();
+    let mut writes = Vec::new();
+    let mut staged = json!({
+        "method": request["method"],
+        "url": request["url"],
+        "params": request["params"],
+        "headers": request["headers"],
+    });
+
+    for node in parent_refs.iter().chain(std::iter::once(&&request)) {
+        let code = script_text(node, "pre");
+        if code.trim().is_empty() {
+            continue;
+        }
+        let outcome = run(ScriptInput {
+            code,
+            label: node_label(node),
+            vars: &vars,
+            data,
+            request: Some(&staged),
+            response: None,
+            environment_name,
+            collection_name,
+            has_environment,
+            has_collection,
+            deadline,
+        });
+        results.extend(outcome.results);
+        vars = outcome.vars;
+        writes.extend(outcome.writes);
+        if let Some(next) = outcome.request {
+            staged = next;
+        }
+    }
+
+    let mut effective = request.clone();
+    effective["url"] = staged["url"].clone();
+    effective["method"] = staged["method"].clone();
+    effective["params"] = staged["params"].clone();
+    effective["headers"] = staged["headers"].clone();
+
+    let payload = match crate::prepare::prepare(
+        &effective,
+        collection.as_ref(),
+        &parent_refs,
+        environment.as_ref(),
+        &settings,
+        &workspace_id,
+        &vars,
+    ) {
+        Ok(payload) => payload,
+        Err(error) => return (Err(error), results, writes),
+    };
+    let oauth = match crate::prepare::oauth_config(
+        &effective,
+        collection.as_ref(),
+        &parent_refs,
+        &workspace_id,
+    ) {
+        Ok(oauth) => oauth,
+        Err(error) => return (Err(error), results, writes),
+    };
+
+    let sent = session.dispatch(payload, oauth).await;
+    let mut response = match sent {
+        Ok(response) => response,
+        Err(error) => return (Err(error), results, writes),
+    };
+
+    for node in std::iter::once(&request).chain(parent_refs.iter().rev().copied()) {
+        let code = script_text(node, "test");
+        if code.trim().is_empty() {
+            continue;
+        }
+        let response_value = response.script_value();
+        let outcome = run(ScriptInput {
+            code,
+            label: node_label(node),
+            vars: &vars,
+            data,
+            request: None,
+            response: Some(&response_value),
+            environment_name,
+            collection_name,
+            has_environment,
+            has_collection,
+            deadline,
+        });
+        results.extend(outcome.results);
+        vars = outcome.vars;
+        writes.extend(outcome.writes);
+    }
+    response.tests = results.clone();
+    (Ok(response), results, writes)
+}
+
 #[cfg(test)]
 mod script_tests {
     use super::*;
@@ -778,6 +926,32 @@ pm.test('deep', () => pm.expect({a:1}).to.deep.equal({a:1}));
                 passed: false,
                 message: Some("execution deadline exceeded".into()),
             }]
+        );
+    }
+
+    #[test]
+    fn script_variables_do_not_persist_interpolated_values() {
+        let mut vars = BTreeMap::new();
+        vars.insert("token".into(), "resolved-secret".into());
+        let outcome = run(input(
+            "pm.environment.set('token', '{{token}}')",
+            &vars,
+            None,
+            None,
+        ));
+        assert_eq!(outcome.writes.len(), 1);
+        assert_eq!(outcome.writes[0].value, "{{token}}");
+
+        let mut workspace = crate::workspace::Workspace::default();
+        workspace.environments = vec![json!({
+            "id": "e", "name": "Team", "variables": [
+                {"key": "token", "value": "", "enabled": true, "secret": false}
+            ]
+        })];
+        crate::workspace_edit::apply_variable_write(&mut workspace, &outcome.writes[0]).unwrap();
+        assert_eq!(
+            workspace.environments[0]["variables"][0]["value"],
+            "{{token}}"
         );
     }
 

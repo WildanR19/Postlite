@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use postlite_core::session::{JarManager, Secrets};
 use postlite_core::{RequestContext, RequestPayload, run_request, system_env};
-use serde_json::Value;
+use serde_json::{Value, json};
 use tokio::runtime::Runtime;
 
 static RUNTIME: OnceLock<Result<Runtime, String>> = OnceLock::new();
@@ -12,9 +12,22 @@ static RUNTIME: OnceLock<Result<Runtime, String>> = OnceLock::new();
 pub struct Response {
     pub wire: postlite_core::ResponsePayload,
     pub pretty: Option<String>,
+    pub tests: Vec<crate::scripts::TestResult>,
 }
 
 impl Response {
+    pub fn script_value(&self) -> Value {
+        json!({
+            "status": self.wire.status,
+            "status_text": self.wire.status_text,
+            "elapsed_ms": self.wire.elapsed_ms,
+            "headers": self.wire.headers.iter().map(|header| json!({
+                "key": header.key, "value": header.value,
+            })).collect::<Vec<_>>(),
+            "body": self.wire.body,
+        })
+    }
+
     pub fn text(&self, pretty: bool) -> &str {
         if pretty {
             self.pretty.as_deref().unwrap_or(&self.wire.body)
@@ -117,7 +130,11 @@ impl Session {
             return Err(error.to_owned());
         }
         let pretty = pretty(&wire.body, wire.truncated);
-        Ok(Response { wire, pretty })
+        Ok(Response {
+            wire,
+            pretty,
+            tests: Vec::new(),
+        })
     }
 }
 

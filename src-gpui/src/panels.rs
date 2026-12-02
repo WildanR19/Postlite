@@ -5,6 +5,7 @@ use edit::FieldTarget;
 
 use super::Workbench;
 use crate::appearance::{Appearance, Palette, icon, mono};
+use crate::scripts::TestResult;
 use gpui::{
     AnyElement, Bounds, ClipboardItem, Context, Div, FontWeight, Hsla, InteractiveElement,
     IntoElement, ParentElement, Rgba, Stateful, StatefulInteractiveElement, Styled, Window, canvas,
@@ -146,7 +147,18 @@ impl Workbench {
         let wire = response
             .and_then(|response| response.as_ref().ok())
             .map(|response| &response.wire);
+        let active_key = self.active_key();
+        let fallback_tests = active_key
+            .as_ref()
+            .and_then(|key| self.test_results.get(key))
+            .map(Vec::clone)
+            .unwrap_or_default();
+        let shown_tests = response
+            .and_then(|result| result.as_ref().ok())
+            .map(|result| result.tests.as_slice())
+            .unwrap_or(&fallback_tests);
         let stage = match response {
+            Some(Err(error)) if self.res_section == 4 => tests_pane(shown_tests, palette),
             Some(Err(error)) => idle_response(Some(error), palette),
             Some(Ok(response)) => match self.res_section {
                 2 => match &self.html_preview {
@@ -182,7 +194,7 @@ impl Workbench {
                     }
                 },
                 3 => response_headers(&response.wire.headers, self.mask_secrets, palette),
-                4 => centered_message("No tests ran for this response.", palette),
+                4 => tests_pane(&response.tests, palette),
                 0 if self.json.is_some() => self
                     .json_view(cx)
                     .map(IntoElement::into_any_element)
@@ -296,7 +308,20 @@ impl Workbench {
                                     .map(|header| format!("{}: {}", header.key, header.value))
                                     .collect::<Vec<_>>()
                                     .join("\n"),
-                                4 => "No tests ran for this response.".to_owned(),
+                                4 => {
+                                    let results = &response.tests;
+                                    let mut text = tests_summary(results);
+                                    for (passed, name, message) in tests_rows(results) {
+                                        text.push('\n');
+                                        text.push_str(if passed { "✓ " } else { "✕ " });
+                                        text.push_str(&name);
+                                        if let Some(message) = message.filter(|m| !m.is_empty()) {
+                                            text.push_str(": ");
+                                            text.push_str(&message);
+                                        }
+                                    }
+                                    text
+                                }
                                 _ => wire.body.clone(),
                             };
                             if !text.is_empty() {
@@ -317,7 +342,13 @@ impl Workbench {
         }
         head = head.child(self.request_examples(cx));
 
-        let counts = [0, 0, 0, wire.map_or(0, |wire| wire.headers.len()), 0];
+        let counts = [
+            0,
+            0,
+            0,
+            wire.map_or(0, |wire| wire.headers.len()),
+            shown_tests.len(),
+        ];
         div()
             .id("response-panel")
             .flex()
@@ -1060,6 +1091,55 @@ fn response_headers(
         .into_any_element()
 }
 
+pub(super) fn tests_summary(results: &[TestResult]) -> String {
+    if results.is_empty() {
+        return "No tests ran for this response.".to_owned();
+    }
+    let failed = results.iter().filter(|result| !result.passed).count();
+    let noun = if results.len() == 1 {
+        "assertion"
+    } else {
+        "assertions"
+    };
+    format!("{} {}, {} failing", results.len(), noun, failed)
+}
+
+pub(super) fn tests_rows(results: &[TestResult]) -> Vec<(bool, String, Option<String>)> {
+    results
+        .iter()
+        .map(|result| (result.passed, result.name.clone(), result.message.clone()))
+        .collect()
+}
+
+fn tests_pane(results: &[TestResult], palette: &Palette) -> AnyElement {
+    if results.is_empty() {
+        return centered_message("No tests ran for this response.", palette);
+    }
+    let mut pane = div()
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_h_0()
+        .overflow_hidden()
+        .p(px(14.))
+        .gap(px(6.))
+        .text_size(px(12.))
+        .child(div().text_color(palette.dim).child(tests_summary(results)));
+    for (passed, name, message) in tests_rows(results) {
+        let mut row = div()
+            .flex()
+            .gap(px(8.))
+            .text_color(if passed { palette.ok } else { palette.error })
+            .child(if passed { "✓" } else { "✕" })
+            .child(name);
+        if let Some(message) = message.filter(|message| !message.is_empty()) {
+            row = row.child(div().text_color(palette.dim).child(message));
+        }
+        pane = pane.child(row);
+    }
+    pane.into_any_element()
+}
+
 fn centered_message(message: &'static str, palette: &Palette) -> AnyElement {
     div()
         .flex()
@@ -1277,5 +1357,30 @@ mod tests {
         assert_eq!(format_size(1023), "1023 B");
         assert_eq!(format_size(1024), "1.0 kB");
         assert_eq!(format_size(1_048_576), "1.00 MB");
+    }
+
+    #[test]
+    fn tests_summary_matches_the_webview() {
+        assert_eq!(tests_summary(&[]), "No tests ran for this response.");
+        let results = vec![
+            TestResult {
+                name: "one".into(),
+                passed: true,
+                message: None,
+            },
+            TestResult {
+                name: "two".into(),
+                passed: false,
+                message: Some("nope".into()),
+            },
+        ];
+        assert_eq!(tests_summary(&results), "2 assertions, 1 failing");
+        assert_eq!(
+            tests_rows(&results),
+            vec![
+                (true, "one".to_owned(), None),
+                (false, "two".to_owned(), Some("nope".to_owned())),
+            ]
+        );
     }
 }
