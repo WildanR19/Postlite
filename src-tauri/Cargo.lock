@@ -3071,7 +3071,7 @@ dependencies = [
 
 [[package]]
 name = "postlite"
-version = "0.2.10"
+version = "0.2.11"
 dependencies = [
  "postlite-core",
  "reqwest 0.12.28",

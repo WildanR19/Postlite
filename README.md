@@ -1,8 +1,22 @@
 # Postlite
 
-A lightweight desktop HTTP client built with [Tauri v2](https://tauri.app) and Rust. It covers the day-to-day request workflow: send HTTP calls, organize them into collections, reuse variables and auth, replay requests from history, run data-driven collections, and move data in and out with Postman, Insomnia, and Hoppscotch JSON formats. It runs in a small native window instead of a browser tab.
+A lightweight desktop HTTP client written in Rust. The desktop app is a native GPUI build; `src-tauri/` keeps the Tauri v2 build of the same workspace, and `ui/` remains the behavioural reference both shells follow. It covers the day-to-day request workflow: send HTTP calls, organize them into collections, reuse variables and auth, replay requests from history, run data-driven collections, and move data in and out with Postman, Insomnia, and Hoppscotch JSON formats. It runs in a small native window instead of a browser tab.
 
 > **Not affiliated with Postman.** postlite is an independent project. "Postman" is a trademark of Postman, Inc.; the only relationship is that postlite can import and export Postman's open JSON formats.
+
+## Downloads
+
+Every release publishes the same five assets. The GPUI build is what these packages contain.
+
+| Platform | Asset | Notes |
+| --- | --- | --- |
+| Windows | `postlite_<version>_x64-setup.exe` | Per-user installer; upgrades an existing Postlite install in place. |
+| Windows | `postlite_<version>_x64-portable.exe` | No install; run it from anywhere. |
+| Linux | `postlite_<version>_amd64.AppImage` | Portable; needs a Vulkan driver for your GPU. |
+| Debian / Ubuntu | `postlite_<version>_amd64.deb` | Installs `/usr/bin/postlite`. |
+| Fedora / RHEL | `postlite-<version>-1.x86_64.rpm` | Installs `/usr/bin/postlite`. |
+
+Builds are unsigned: Windows SmartScreen warns on first run, and the AppImage needs `chmod +x`. The GPUI build does not preview PDF responses yet — the Tauri build still does. Everything else below applies to both. Building from source is covered in [src-gpui/README.md](src-gpui/README.md#install) and [Getting started](#getting-started).
 
 ---
 
@@ -137,9 +151,9 @@ The **Import** menu and drag-and-drop route detect supported JSON by shape rathe
 
 | Layer | Choice |
 | --- | --- |
-| Shell & IPC | Tauri v2 |
-| Backend | Rust: `reqwest` (HTTP), `cookie_store` (jar), `aes-gcm` + `keyring` (encrypted cookies / credentials), `serde` / `serde_json` (workspace file), `rfd` (native Save As) |
-| Frontend | Plain HTML / CSS / JS in `ui/`. No bundler, no npm dependencies. |
+| Desktop shell | GPUI in `src-gpui/` (the shipped build); Tauri v2 in `src-tauri/` |
+| Backend | Rust: `reqwest` (HTTP), `cookie_store` (jar), `aes-gcm` + `keyring` (encrypted cookies / credentials), `serde` / `serde_json` (workspace file), `rfd` (native Save As), shared by both shells through `postlite-core` |
+| Frontend (Tauri build) | Plain HTML / CSS / JS in `ui/`. No bundler, no npm dependencies. |
 
 Commands exposed to the frontend: `http_send`, `load_workspace`, `save_workspace`, `cookie_list` / `cookie_delete` / `cookie_purge` / `cookie_set_persist`, `proxy_credentials_set` / `proxy_credentials_get`, `oauth2_token`, `oauth2_secret_set` / `oauth2_secret_get` / `oauth2_secret_clear`, `oauth2_authorize_begin` / `oauth2_authorize_await` / `oauth2_authorize_cancel`, `open_in_browser`, and `save_export_file`.
 
@@ -175,9 +189,9 @@ cargo tauri build
 
 The UI is a static folder embedded at build time. Edits to `ui/` need a rebuild before they show up in the packaged app.
 
-### Native GPUI build (experimental)
+### Native GPUI build
 
-`src-gpui/` holds a native port of the desktop app built with GPUI, which starts faster and uses less memory than the Tauri build. It has its own requirements and install steps for Linux, macOS, and Windows. See [src-gpui/README.md](src-gpui/README.md#install).
+`src-gpui/` holds the native desktop app built with GPUI, which starts faster and uses less memory than the Tauri build. Release downloads are built from it. Building it yourself needs its own toolchain and libraries for Linux, macOS, and Windows — see [src-gpui/README.md](src-gpui/README.md#install).
 
 ---
 
@@ -190,6 +204,8 @@ Everything is stored in one file under the OS app-data directory for identifier 
 | Windows | `%APPDATA%\app.postlite.desktop\workspace.json` |
 | macOS | `~/Library/Application Support/app.postlite.desktop/workspace.json` |
 | Linux | `~/.local/share/app.postlite.desktop/workspace.json` |
+
+Earlier GPUI builds kept a separate `app.postlite.gpui` profile. The first launch of this build adopts that file when it is newer than the workspace above, and keeps the displaced file beside it as `workspace.json.bak`. Nothing is deleted, and a second launch writes nothing.
 
 The file is plain JSON: `version`, `settings`, `activeWorkspaceId`, and `workspaces`. Each workspace holds `collections`, `environments`, `history`, `tabs`, `activeTabId`, and `activeTabIndex`. It is easy to back up or move between machines, but it is not encrypted.
 

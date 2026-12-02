@@ -4,7 +4,7 @@ The GPUI workbench opens legacy and current Postlite workspaces. It supports nes
 
 ## Install
 
-The GPUI app is built from source on every platform; there is no prebuilt download or packaged installer yet. Each setup takes the same three steps: install the build tools, install Rust from [rustup.rs](https://rustup.rs), then build from the repository root.
+Release downloads ship this build: a Windows installer or portable executable, and AppImage, .deb, and .rpm packages on Linux. Building from source is for contributors, and takes the same three steps on every platform: install the build tools, install Rust from [rustup.rs](https://rustup.rs), then build from the repository root.
 
 ```sh
 cargo build --release --locked --manifest-path src-gpui/Cargo.toml
@@ -91,14 +91,14 @@ To try a build without installing it:
 ./src-gpui/target/release/postlite
 ```
 
-The GPUI app looks for its own workspace in the OS app-data directory under `app.postlite.gpui`. On first launch it can load the original Tauri workspace. Edits save to the separate GPUI profile. To open a specific fixture or use a writable copy at a chosen location, pass one of these flags.
+The app uses the production workspace in the OS app-data directory under `app.postlite.desktop` — the file the Tauri build wrote — so cookies and saved secrets carry over. On first launch it adopts a newer `app.postlite.gpui` workspace when one exists, keeping the displaced file as `workspace.json.bak`. To open a specific fixture or use a writable copy at a chosen location, pass one of these flags.
 
 ```sh
 ./src-gpui/target/release/postlite --workspace /path/to/workspace.json
 ./src-gpui/target/release/postlite --write-workspace /path/to/isolated-copy.json
 ```
 
-`--workspace` keeps edits in memory. The save code rejects paths inside the live Tauri app-data directory. The lockfile pins compatible `libc` and `mio` versions because GPUI 0.2.2's archive dependency references the former Linux `libc::ENOATTR` constant.
+`--workspace` keeps edits in memory; `--write-workspace` saves to the given copy, which gets its own cookie and credential namespace. The lockfile pins compatible `libc` and `mio` versions because GPUI 0.2.2's archive dependency references the former Linux `libc::ENOATTR` constant.
 
 ## Cookies, proxies, and OAuth
 
@@ -106,7 +106,7 @@ Open **Cookies** in the request toolbar to inspect, copy, or delete cookies for 
 
 Select **OAuth 2.0** in a request's Auth tab, or configure it by right-clicking a collection or folder. An inheriting request uses the nearest parent with explicit auth. Choose **Get token** for client credentials or **Authorize** for authorization code with PKCE. You can paste a redirect URL or code if the browser callback cannot reach the loopback listener.
 
-A writable GPUI workspace stores eligible cookies and credentials in an encrypted side directory with keys in the OS credential store. Each workspace copy has a separate namespace. Re-enter proxy passwords and OAuth client secrets when switching from Tauri. Read-only runs keep their session data in memory.
+A writable workspace stores eligible cookies and credentials in an encrypted side directory with keys in the OS credential store. The production workspace uses the same directory and keyring entry as the Tauri build, so cookies, proxy passwords, and OAuth client secrets carry over; every other copy gets its own namespace. Read-only runs keep their session data in memory.
 
 ## Verification and performance
 

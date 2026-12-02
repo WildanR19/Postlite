@@ -10,7 +10,7 @@ permissions:
   contents: write
 
 jobs:
-  release:
+  tauri:
     timeout-minutes: 40
     strategy:
       fail-fast: false
@@ -72,3 +72,72 @@ jobs:
           VER="${GITHUB_REF_NAME#v}"
           cp src-tauri/target/release/postlite.exe "postlite_${VER}_x64-portable.exe"
           gh release upload "${GITHUB_REF_NAME}" "postlite_${VER}_x64-portable.exe" --clobber
+
+  # The GPUI build takes over the published assets. It runs after the Tauri job so the release
+  # exists, and uploads the same file names with --clobber, which is what makes it the default
+  # download without changing any link.
+  gpui:
+    needs: tauri
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [windows-latest, ubuntu-22.04]
+    runs-on: ${{ matrix.platform }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust build
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            ./src-gpui -> target
+            ./postlite-core -> target
+
+      - name: Install Linux dependencies
+        if: matrix.platform == 'ubuntu-22.04'
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          sudo apt-get update -y -o Acquire::Retries=3
+          sudo apt-get install -y -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" build-essential pkg-config libssl-dev libxkbcommon-x11-dev libx11-xcb-dev libwayland-dev libfontconfig-dev libvulkan1 mesa-vulkan-drivers dpkg rpm
+
+      - name: Build
+        working-directory: src-gpui
+        run: cargo build --release --locked
+
+      - name: Package (Windows)
+        if: matrix.platform == 'windows-latest'
+        shell: pwsh
+        run: |
+          $ver = (Select-String -Path src-gpui/Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item src-gpui/target/release/postlite.exe "dist/postlite_${ver}_x64-portable.exe"
+          choco install nsis --no-progress -y
+          & "C:\Program Files (x86)\NSIS\makensis.exe" `
+            "-DPRODUCT_VERSION=$ver" `
+            "-DSOURCE_EXE=$PWD\src-gpui\target\release\postlite.exe" `
+            "-DOUTFILE=$PWD\dist\postlite_${ver}_x64-setup.exe" `
+            "-DAPP_ICON=$PWD\src-tauri\icons\icon.ico" `
+            src-gpui\installer\postlite.nsi
+
+      - name: Package (Linux)
+        if: matrix.platform == 'ubuntu-22.04'
+        shell: bash
+        run: |
+          VER=$(awk -F'"' '/^version = /{print $2; exit}' src-gpui/Cargo.toml)
+          curl -fsSL -o appimagetool https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          chmod +x appimagetool
+          APPIMAGETOOL="$PWD/appimagetool" sh scripts/package-gpui-linux.sh "$VER" "$PWD/src-gpui/target/release/postlite"
+
+      - name: Upload packages
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          VER=$(awk -F'"' '/^version = /{print $2; exit}' src-gpui/Cargo.toml)
+          gh release upload "v${VER}" dist/* --clobber
