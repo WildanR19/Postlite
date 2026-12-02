@@ -12,6 +12,7 @@ chrono = "0.4"
 html5ever = "0.27"
 markup5ever_rcdom = "0.3"
 postlite-core = { path = "../postlite-core" }
+rquickjs = "0.15"
 rand = "0.9"
 regex = "1"
 serde_json = "1"
