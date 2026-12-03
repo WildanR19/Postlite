@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use rquickjs::{Context, Ctx, Error as JsError, Function, Object, Runtime};
 use serde_json::{Value, json};
@@ -212,6 +212,7 @@ globalThis.__postliteBuildPm = function (bridge, options) {
   };
   pm.collectionVariables = {
     get(name) { return bridge.collectionGet(String(name)); },
+    has(name) { return bridge.collectionHas(String(name)); },
     set(name, value) {
       if (!options.collectionVariables) throw new Error("This request has no collection to store collection variables in.");
       const key = String(name).trim();
@@ -506,6 +507,21 @@ fn execute_in_context(
     }
     {
         let s = state.clone();
+        set_function(
+            &bridge,
+            "collectionHas",
+            Function::new(ctx.clone(), move |name: String| -> bool {
+                s.lock()
+                    .unwrap()
+                    .collection_vars
+                    .as_ref()
+                    .is_some_and(|rows| rows.contains_key(&name))
+            })
+            .map_err(|err| err.to_string())?,
+        )?;
+    }
+    {
+        let s = state.clone();
         let scope = input
             .collection_name
             .map(str::to_string)
@@ -562,19 +578,7 @@ fn execute_in_context(
             &bridge,
             "dynamic",
             Function::new(ctx.clone(), move |name: String| -> Option<String> {
-                match name.as_str() {
-                    "$guid" => Some(uuid::Uuid::new_v4().to_string()),
-                    "$timestamp" => Some(
-                        SystemTime::now()
-                            .duration_since(UNIX_EPOCH)
-                            .unwrap_or_default()
-                            .as_secs()
-                            .to_string(),
-                    ),
-                    "$isoTimestamp" => Some(chrono::Utc::now().to_rfc3339()),
-                    "$randomInt" => Some(rand::random::<u32>().to_string()),
-                    _ => None,
-                }
+                crate::prepare::dynamic_token(&name)
             })
             .map_err(|err| err.to_string())?,
         )?;
@@ -969,13 +973,37 @@ pm.test('deep', () => pm.expect({a:1}).to.deep.equal({a:1}));
         let mut script = input(
             "pm.test('collection rows', function () {\
                pm.expect(pm.collectionVariables.get('token')).to.equal('collection');\
+               pm.expect(pm.collectionVariables.has('token')).to.equal(true);\
                pm.expect(pm.collectionVariables.get('missing')).to.equal(undefined);\
+               pm.expect(pm.collectionVariables.has('missing')).to.equal(false);\
              })",
             &vars,
             None,
             None,
         );
         script.collection_vars = Some(&collection);
+        let outcome = run(script);
+        assert!(
+            outcome.results.iter().all(|result| result.passed),
+            "{:?}",
+            outcome.results
+        );
+    }
+
+    #[test]
+    fn dynamic_tokens_match_the_webview_formats() {
+        let vars = BTreeMap::new();
+        let script = input(
+            "pm.test('dynamic', function () {\
+               var iso = pm.variables.replace('{{$isoTimestamp}}');\
+               var n = pm.variables.replace('{{$randomInt}}');\
+               pm.expect(/^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$/.test(iso)).to.equal(true);\
+               pm.expect(Number(n) >= 0 && Number(n) <= 1000).to.equal(true);\
+             })",
+            &vars,
+            None,
+            None,
+        );
         let outcome = run(script);
         assert!(
             outcome.results.iter().all(|result| result.passed),

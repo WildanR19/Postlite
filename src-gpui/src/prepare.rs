@@ -285,6 +285,18 @@ fn enabled_rows(value: &Value) -> impl Iterator<Item = &Value> {
     rows(value).filter(|row| row["enabled"] != false && !trim(text(&row["key"], "")).is_empty())
 }
 
+/// Send-time tokens shared by request preparation and the script runtime.
+/// The formats match the webview's `DYNAMIC_VARS`.
+pub(crate) fn dynamic_token(name: &str) -> Option<String> {
+    match name {
+        "$guid" => Some(uuid::Uuid::new_v4().to_string()),
+        "$timestamp" => Some(Utc::now().timestamp().to_string()),
+        "$isoTimestamp" => Some(Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true)),
+        "$randomInt" => Some(rand::random_range(0..=1000).to_string()),
+        _ => None,
+    }
+}
+
 fn interpolate(source: &str, vars: &Vars<'_>) -> String {
     VARIABLE
         .replace_all(source, |captures: &Captures<'_>| {
@@ -292,13 +304,7 @@ fn interpolate(source: &str, vars: &Vars<'_>) -> String {
             if let Some(value) = vars.get(name) {
                 return value.to_string();
             }
-            match name {
-                "$guid" => uuid::Uuid::new_v4().to_string(),
-                "$timestamp" => Utc::now().timestamp().to_string(),
-                "$isoTimestamp" => Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true),
-                "$randomInt" => rand::random_range(0..=1000).to_string(),
-                _ => captures[0].to_owned(),
-            }
+            dynamic_token(name).unwrap_or_else(|| captures[0].to_owned())
         })
         .into_owned()
 }
@@ -734,6 +740,18 @@ mod tests {
         assert_eq!(parts[1], "override");
         assert!(chrono::DateTime::parse_from_rfc3339(parts[2]).is_ok());
         assert!((0..=1000).contains(&parts[3].parse::<u16>().unwrap()));
+    }
+
+    #[test]
+    fn dynamic_tokens_match_the_webview_formats() {
+        let iso = super::dynamic_token("$isoTimestamp").unwrap();
+        assert_eq!(iso.len(), 24);
+        assert!(iso.ends_with('Z'));
+        let number = super::dynamic_token("$randomInt")
+            .unwrap()
+            .parse::<u16>()
+            .unwrap();
+        assert!((0..=1000).contains(&number));
     }
 
     #[test]
