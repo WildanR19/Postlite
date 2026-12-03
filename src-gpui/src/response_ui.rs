@@ -177,28 +177,22 @@ impl Workbench {
             return;
         };
         let wire = &response.wire;
-        let suffix = content_type(wire)
-            .map(|mime| match mime.to_ascii_lowercase().as_str() {
-                "application/json" => "json",
-                "application/pdf" => "pdf",
-                "text/html" | "application/xhtml+xml" => "html",
-                "application/xml" | "text/xml" => "xml",
-                "image/png" => "png",
-                "image/jpeg" => "jpg",
-                "application/octet-stream" => "bin",
-                "text/csv" => "csv",
-                _ => "txt",
-            })
-            .unwrap_or("txt");
-        let file_name = format!("response.{suffix}");
+        let url = self
+            .active_request()
+            .and_then(|request| request["url"].as_str())
+            .unwrap_or("");
+        let file_name = response_file_name(url, content_type(wire).unwrap_or(""));
         let binary = wire.body_b64.clone();
         let text = binary.is_none().then(|| wire.body.clone());
+        let truncated = wire.truncated;
         let location = std::env::current_dir().unwrap_or_default();
         let prompt = cx.prompt_for_new_path(&location, Some(&file_name));
         cx.spawn(async move |view, cx| {
-            let result = match prompt.await {
+            let result: Result<std::path::PathBuf, String> = match prompt.await {
                 Ok(Ok(Some(path))) => {
-                    cx.background_executor()
+                    let target = path.clone();
+                    let written = cx
+                        .background_executor()
                         .spawn(async move {
                             let content = match binary {
                                 Some(encoded) => base64::engine::general_purpose::STANDARD
@@ -206,21 +200,92 @@ impl Workbench {
                                     .map_err(|error| error.to_string())?,
                                 None => text.unwrap_or_default().into_bytes(),
                             };
-                            std::fs::write(path, content)
+                            std::fs::write(target, content)
                                 .map_err(|error| format!("Could not save response: {error}"))
                         })
-                        .await
+                        .await;
+                    written.map(|()| path)
                 }
                 Ok(Ok(None)) | Err(_) => return,
                 Ok(Err(error)) => Err(format!("Could not open Save As: {error}")),
             };
             let _ = view.update(cx, |this, cx| {
-                this.error = result.err();
+                match result {
+                    Ok(path) => {
+                        this.error = None;
+                        this.notice = Some(if truncated {
+                            format!(
+                                "Saved to {} (the response was truncated by the size cap — the file holds what arrived)",
+                                path.display()
+                            )
+                        } else {
+                            format!("Saved to {}", path.display())
+                        });
+                    }
+                    Err(error) => {
+                        this.notice = None;
+                        this.error = Some(error);
+                    }
+                }
                 cx.notify();
             });
         })
         .detach();
     }
+}
+
+const RESPONSE_EXTENSIONS: [(&str, &str); 9] = [
+    ("application/json", "json"),
+    ("text/html", "html"),
+    ("application/xml", "xml"),
+    ("text/xml", "xml"),
+    ("text/plain", "txt"),
+    ("image/png", "png"),
+    ("image/jpeg", "jpg"),
+    ("application/pdf", "pdf"),
+    ("application/octet-stream", "bin"),
+];
+
+fn sanitize_file_stem(segment: &str) -> String {
+    let mut out = String::with_capacity(segment.len());
+    let mut pending = false;
+    for character in segment.chars() {
+        if character.is_ascii_alphanumeric() || matches!(character, '_' | '.' | '-') {
+            if pending {
+                out.push('_');
+                pending = false;
+            }
+            out.push(character);
+        } else {
+            pending = true;
+        }
+    }
+    if pending {
+        out.push('_');
+    }
+    out
+}
+
+/// The webview names a saved response after the last URL path segment and the
+/// response MIME type, falling back to `response.txt` for relative URLs.
+pub(super) fn response_file_name(url: &str, mime: &str) -> String {
+    let mime = mime.split(';').next().unwrap_or("").trim();
+    let extension = RESPONSE_EXTENSIONS
+        .iter()
+        .find(|(candidate, _)| candidate.eq_ignore_ascii_case(mime))
+        .map_or("txt", |(_, extension)| *extension);
+    let stem = url::Url::parse(url)
+        .ok()
+        .and_then(|parsed| {
+            parsed
+                .path_segments()?
+                .filter(|segment| !segment.is_empty())
+                .last()
+                .map(sanitize_file_stem)
+        })
+        .filter(|stem| !stem.is_empty())
+        .unwrap_or_else(|| "response".to_owned());
+    format!("{stem}.{extension}")
 }
 
 pub(super) fn decode_response(settings: &Value) -> bool {
@@ -332,6 +397,25 @@ fn example_response(example: &Value) -> Response {
 #[cfg(test)]
 mod tests {
     use serde_json::json;
+
+    #[test]
+    fn response_file_name_uses_the_webview_stem_and_extension() {
+        assert_eq!(
+            super::response_file_name(
+                "https://example.test/api/report%20final",
+                "application/json; charset=utf-8"
+            ),
+            "report_20final.json"
+        );
+        assert_eq!(
+            super::response_file_name("https://example.test/", "image/png"),
+            "response.png"
+        );
+        assert_eq!(
+            super::response_file_name("not a url", "application/octet-stream"),
+            "response.bin"
+        );
+    }
 
     #[test]
     fn response_sections_hide_headers_without_renumbering_the_other_tabs() {

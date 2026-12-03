@@ -118,6 +118,7 @@ pub(super) struct Workbench {
     layout: Layout,
     mask_secrets: bool,
     error: Option<String>,
+    notice: Option<String>,
     storage: Option<PathBuf>,
     session: Arc<http::Session>,
     cookies_drawer: Option<gpui::WeakEntity<cookies_ui::CookieDrawer>>,
@@ -249,6 +250,7 @@ impl Workbench {
             layout: Layout::new(cx),
             mask_secrets,
             error,
+            notice: None,
             storage,
             session,
             cookies_drawer: None,
@@ -715,6 +717,7 @@ impl Workbench {
 
     fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.sync_url(cx);
+        self.notice = None;
         let Some(key) = self.active_key() else {
             return;
         };
@@ -1874,6 +1877,8 @@ impl Workbench {
         let dirty = self.revision != self.saved_revision;
         let (status, indicator) = if let Some(error) = &self.error {
             (error.as_str(), p.error)
+        } else if let Some(notice) = &self.notice {
+            (notice.as_str(), p.info)
         } else if self.writing {
             ("Saving…", p.info)
         } else if self.storage.is_none() {
