@@ -3,6 +3,7 @@ mod edit;
 pub(super) use edit::FieldEditor;
 use edit::FieldTarget;
 
+use super::response_ui::{decode_response, response_sections};
 use super::{Workbench, name, val};
 use crate::appearance::{Appearance, Palette, icon, mono};
 use crate::scripts::TestResult;
@@ -27,6 +28,30 @@ const NODE_SECTIONS: [&str; 3] = ["Auth", "Variables", "Scripts"];
 fn node_section_label(index: usize) -> &'static str {
     NODE_SECTIONS.get(index).copied().unwrap_or("Auth")
 }
+
+/// Response tabs are filtered by the settings, but their ids stay stable so
+/// hiding Headers does not turn Tests into section 3.
+fn response_tab_data(
+    settings: &Value,
+    headers: usize,
+    tests: usize,
+) -> (Vec<&'static str>, Vec<usize>, Vec<usize>) {
+    let sections = response_sections(settings);
+    let labels = sections
+        .iter()
+        .map(|&section| RESPONSE_TABS[section])
+        .collect();
+    let counts = sections
+        .iter()
+        .map(|&section| match section {
+            3 => headers,
+            4 => tests,
+            _ => 0,
+        })
+        .collect();
+    (labels, counts, sections)
+}
+
 const SECRET_MASK: &str = "••••••••";
 
 /// The raw body content types offered by the webview's select. The first entry clears the header
@@ -74,6 +99,7 @@ impl Workbench {
             "node-settings",
             &NODE_SECTIONS,
             &[0, variable_count, 0],
+            &[0, 1, 2],
             self.node_section,
             palette,
             cx,
@@ -271,6 +297,7 @@ impl Workbench {
             "request",
             &REQUEST_TABS,
             &counts,
+            &[0, 1, 2, 3, 4],
             self.req_section,
             palette,
             cx,
@@ -571,13 +598,11 @@ impl Workbench {
         }
         head = head.child(self.request_examples(cx));
 
-        let counts = [
-            0,
-            0,
-            0,
+        let (labels, counts, sections) = response_tab_data(
+            &self.doc.settings,
             wire.map_or(0, |wire| wire.headers.len()),
             shown_tests.len(),
-        ];
+        );
         div()
             .id("response-panel")
             .flex()
@@ -591,8 +616,9 @@ impl Workbench {
             .children(self.example_banner(cx))
             .child(section_tabs(
                 "response",
-                &RESPONSE_TABS,
+                &labels,
                 &counts,
+                &sections,
                 self.res_section,
                 palette,
                 cx,
@@ -633,8 +659,9 @@ impl Workbench {
                     }),
             )
             .children(response.and_then(|response| response.as_ref().ok()).and_then(|response| {
-                let limited_display = self.res_section <= 1
-                    && response.text(self.res_section == 0).len() > super::RESPONSE_DISPLAY_BYTES;
+                let pretty = self.res_section == 0 && decode_response(&self.doc.settings);
+                let limited_display =
+                    self.res_section <= 1 && response.text(pretty).len() > super::RESPONSE_DISPLAY_BYTES;
                 match (limited_display, response.wire.truncated) {
                         (true, true) => Some("Showing the first 512 KiB. The capture reached the configured size limit."),
                         (true, false) => Some("Showing the first 512 KiB. Copy or save to get the full captured body."),
@@ -696,6 +723,7 @@ fn section_tabs(
     panel: &'static str,
     labels: &[&'static str],
     counts: &[usize],
+    sections: &[usize],
     selected: usize,
     palette: &Palette,
     cx: &mut Context<Workbench>,
@@ -717,10 +745,10 @@ fn section_tabs(
                 .iter()
                 .copied()
                 .zip(counts.iter().copied())
-                .enumerate()
-                .map(|(index, (label, count))| {
+                .zip(sections.iter().copied())
+                .map(|((label, count), section)| {
                     div()
-                        .id((panel, index))
+                        .id((panel, section))
                         .relative()
                         .flex()
                         .items_center()
@@ -733,14 +761,14 @@ fn section_tabs(
                                 // Studio swaps the underline for a soft pill.
                                 tab.h(px(28.))
                                     .rounded_full()
-                                    .when(selected == index, |tab| tab.bg(palette.selected))
+                                    .when(selected == section, |tab| tab.bg(palette.selected))
                             } else {
                                 tab.h_full()
                             }
                         })
                         .text_size(px(palette.appearance.text))
                         .font_weight(FontWeight::MEDIUM)
-                        .text_color(if selected == index {
+                        .text_color(if selected == section {
                             palette.accent
                         } else {
                             palette.dim
@@ -748,17 +776,17 @@ fn section_tabs(
                         .hover(|style| style.text_color(palette.text))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             if panel == "request" {
-                                if this.req_section != index {
+                                if this.req_section != section {
                                     this.panel_editor = None;
-                                    this.req_section = index;
+                                    this.req_section = section;
                                 }
                             } else if panel == "node-settings" {
-                                if this.node_section != index {
+                                if this.node_section != section {
                                     this.panel_editor = None;
-                                    this.node_section = index;
+                                    this.node_section = section;
                                 }
-                            } else if this.res_section != index {
-                                this.res_section = index;
+                            } else if this.res_section != section {
+                                this.res_section = section;
                                 this.refresh_body(window, cx);
                             }
                             cx.notify();
@@ -767,7 +795,7 @@ fn section_tabs(
                         .children((count > 0).then(|| {
                             div()
                                 .rounded_full()
-                                .bg(if selected == index {
+                                .bg(if selected == section {
                                     palette.selected
                                 } else {
                                     palette.hover
@@ -781,7 +809,7 @@ fn section_tabs(
                                 .text_color(palette.dim)
                                 .child(count.to_string())
                         }))
-                        .children((selected == index && !studio).then(|| {
+                        .children((selected == section && !studio).then(|| {
                             div()
                                 .absolute()
                                 .bottom(px(0.))
@@ -1714,5 +1742,19 @@ mod tests {
         assert_eq!(NODE_SECTIONS, ["Auth", "Variables", "Scripts"]);
         assert_eq!(node_section_label(0), "Auth");
         assert_eq!(node_section_label(2), "Scripts");
+    }
+
+    #[test]
+    fn response_tab_data_hides_headers_without_renumbering_the_other_tabs() {
+        let (labels, counts, sections) =
+            response_tab_data(&json!({"response": {"showHeaders": false}}), 9, 2);
+        assert_eq!(labels, ["Pretty", "Raw", "Preview", "Tests"]);
+        assert_eq!(counts, [0, 0, 0, 2]);
+        assert_eq!(sections, [0, 1, 2, 4]);
+
+        let (labels, counts, sections) = response_tab_data(&json!({}), 9, 2);
+        assert_eq!(labels, RESPONSE_TABS);
+        assert_eq!(counts, [0, 0, 0, 9, 2]);
+        assert_eq!(sections, [0, 1, 2, 3, 4]);
     }
 }

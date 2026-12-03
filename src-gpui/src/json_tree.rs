@@ -5,7 +5,8 @@ use super::Workbench;
 use crate::appearance::{Palette, icon, mono};
 use gpui::{
     Context, Div, FontWeight, InteractiveElement, IntoElement, ListHorizontalSizingBehavior,
-    ParentElement, SharedString, StatefulInteractiveElement, Styled, div, px, uniform_list,
+    ParentElement, SharedString, StatefulInteractiveElement, Styled, div, prelude::FluentBuilder,
+    px, uniform_list,
 };
 use gpui_component::{
     Sizable,
@@ -23,7 +24,47 @@ const EXPAND_BUDGET: usize = 20_000;
 /// Longer strings are cut in the tree; Raw and Copy keep the full text.
 const MAX_SCALAR: usize = 4_000;
 const LINE_HEIGHT: f32 = 20.;
-const INDENT: f32 = 16.;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum JsonIndent {
+    Spaces(usize),
+    Tab,
+}
+
+impl JsonIndent {
+    pub(super) fn from_settings(settings: &Value) -> Self {
+        let value = &settings["response"]["jsonIndent"];
+        match value.as_str() {
+            Some("tab") => Self::Tab,
+            Some("4") => Self::Spaces(4),
+            Some(_) => Self::Spaces(2),
+            None => match value.as_f64() {
+                Some(number) if number >= 4. => Self::Spaces(4),
+                _ => Self::Spaces(2),
+            },
+        }
+    }
+
+    fn pixels(self) -> f32 {
+        match self {
+            Self::Spaces(4) => 32.,
+            Self::Tab => 18.,
+            Self::Spaces(_) => 16.,
+        }
+    }
+
+    fn text(self) -> &'static str {
+        match self {
+            Self::Spaces(4) => "    ",
+            Self::Tab => "\t",
+            Self::Spaces(_) => "  ",
+        }
+    }
+}
+
+pub(super) fn json_indent(settings: &Value) -> JsonIndent {
+    JsonIndent::from_settings(settings)
+}
 /// Path separator that cannot appear in a JSON key typed by a person.
 const SEP: char = '\u{1f}';
 
@@ -65,6 +106,7 @@ pub(super) struct JsonTree {
     root: Value,
     /// Identity of the response body this tree was parsed from.
     source: (usize, usize),
+    indent: JsonIndent,
     folds: HashMap<Rc<str>, bool>,
     lines: Rc<Vec<Line>>,
     widest: usize,
@@ -82,6 +124,7 @@ impl JsonTree {
         let mut tree = Self {
             root,
             source: source_of(body),
+            indent: JsonIndent::Spaces(2),
             folds: HashMap::new(),
             lines: Rc::new(Vec::new()),
             widest: 0,
@@ -92,6 +135,13 @@ impl JsonTree {
 
     pub(super) fn is_from(&self, body: &str) -> bool {
         self.source == source_of(body)
+    }
+
+    pub(super) fn set_indent(&mut self, indent: JsonIndent) {
+        if self.indent != indent {
+            self.indent = indent;
+            self.rebuild();
+        }
     }
 
     pub(super) fn lines(&self) -> &Rc<Vec<Line>> {
@@ -109,7 +159,7 @@ impl JsonTree {
                 text.push('\n');
             }
             starts.push(text.len());
-            text.push_str(&line_text(line));
+            text.push_str(&line_text(line, self.indent));
         }
         (text, starts)
     }
@@ -302,7 +352,7 @@ fn token(value: &Value) -> Token {
 
 /// One visible line as plain text, matching what the row draws. The find bar
 /// searches this, and the tree's own tests compare against it.
-fn line_text(line: &Line) -> String {
+fn line_text(line: &Line, indent: JsonIndent) -> String {
     let key = line
         .key
         .as_ref()
@@ -326,7 +376,7 @@ fn line_text(line: &Line) -> String {
     } else {
         ""
     };
-    format!("{}{key}{body}{comma}", "  ".repeat(line.depth))
+    format!("{}{key}{body}{comma}", indent.text().repeat(line.depth))
 }
 
 fn line_width(line: &Line) -> usize {
@@ -360,12 +410,25 @@ impl Workbench {
         let count = lines.len();
         let gutter = 18. + 7.5 * count.to_string().len() as f32;
         let palette = p.clone();
+        let indent = json_indent(&self.doc.settings);
+        let highlight = self.doc.settings["response"]["syntaxHighlight"] != false;
         let list = uniform_list(
             "json-tree",
             count,
             cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
                 range
-                    .map(|index| json_line(&lines[index], index, gutter, &palette, this, cx))
+                    .map(|index| {
+                        json_line(
+                            &lines[index],
+                            index,
+                            gutter,
+                            indent,
+                            highlight,
+                            &palette,
+                            this,
+                            cx,
+                        )
+                    })
                     .collect::<Vec<_>>()
             }),
         )
@@ -450,6 +513,8 @@ fn json_line(
     line: &Line,
     index: usize,
     gutter: f32,
+    indent: JsonIndent,
+    highlight: bool,
     p: &Palette,
     _: &mut Workbench,
     cx: &mut Context<Workbench>,
@@ -483,7 +548,7 @@ fn json_line(
     for _ in 0..line.depth {
         row = row.child(
             div()
-                .w(px(INDENT))
+                .w(px(indent.pixels()))
                 .h_full()
                 .flex_none()
                 .ml(px(5.))
@@ -504,21 +569,30 @@ fn json_line(
     );
     if let Some(key) = &line.key {
         row = row
-            .child(div().text_color(p.key).child(key.clone()))
+            .child(
+                div()
+                    .text_color(if highlight { p.key } else { p.text })
+                    .child(key.clone()),
+            )
             .child(punct(": "));
     }
     let comma = if line.comma { "," } else { "" };
     row = match &line.body {
         Body::Scalar(token) => {
             let value = match token {
-                Token::Str(text) => div().text_color(p.string).child(text.clone()),
-                Token::Num(text) => div().text_color(p.warn).child(text.clone()),
-                Token::Bool(flag) => {
-                    div()
-                        .text_color(p.violet)
-                        .child(if *flag { "true" } else { "false" })
-                }
-                Token::Null => div().text_color(p.faint).italic().child("null"),
+                Token::Str(text) => div()
+                    .text_color(if highlight { p.string } else { p.text })
+                    .child(text.clone()),
+                Token::Num(text) => div()
+                    .text_color(if highlight { p.warn } else { p.text })
+                    .child(text.clone()),
+                Token::Bool(flag) => div()
+                    .text_color(if highlight { p.violet } else { p.text })
+                    .child(if *flag { "true" } else { "false" }),
+                Token::Null => div()
+                    .text_color(if highlight { p.faint } else { p.text })
+                    .when(highlight, |line| line.italic())
+                    .child("null"),
             };
             row.child(value)
                 .child(punct(if line.comma { "," } else { "" }))
@@ -583,9 +657,47 @@ fn json_line(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     fn text(tree: &JsonTree) -> Vec<String> {
-        tree.lines().iter().map(line_text).collect()
+        tree.lines()
+            .iter()
+            .map(|line| line_text(line, tree.indent))
+            .collect()
+    }
+
+    #[test]
+    fn json_indent_reads_numbers_and_tab_from_settings() {
+        assert_eq!(json_indent(&json!({})), JsonIndent::Spaces(2));
+        assert_eq!(
+            json_indent(&json!({"response": {"jsonIndent": 4}})),
+            JsonIndent::Spaces(4)
+        );
+        assert_eq!(
+            json_indent(&json!({"response": {"jsonIndent": "4"}})),
+            JsonIndent::Spaces(4)
+        );
+        assert_eq!(
+            json_indent(&json!({"response": {"jsonIndent": "tab"}})),
+            JsonIndent::Tab
+        );
+        assert_eq!(JsonIndent::Spaces(2).pixels(), 16.);
+        assert_eq!(JsonIndent::Spaces(4).pixels(), 32.);
+        assert_eq!(JsonIndent::Tab.pixels(), 18.);
+        assert_eq!(JsonIndent::Tab.text(), "\t");
+    }
+
+    #[test]
+    fn changing_indent_rebuilds_the_tree_and_find_index() {
+        let mut tree = JsonTree::parse(r#"{"a":{"b":1}}"#).unwrap();
+        assert_eq!(tree.find_index().0, "{\n  \"a\": {\n    \"b\": 1\n  }\n}");
+        tree.set_indent(JsonIndent::Spaces(4));
+        assert_eq!(
+            tree.find_index().0,
+            "{\n    \"a\": {\n        \"b\": 1\n    }\n}"
+        );
+        tree.set_indent(JsonIndent::Tab);
+        assert_eq!(tree.find_index().0, "{\n\t\"a\": {\n\t\t\"b\": 1\n\t}\n}");
     }
 
     #[test]

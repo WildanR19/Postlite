@@ -223,6 +223,21 @@ impl Workbench {
     }
 }
 
+pub(super) fn decode_response(settings: &Value) -> bool {
+    settings["request"]["decodeResponse"] != false
+}
+
+/// Section ids drawn in the response tab strip. The Headers tab folds away
+/// when the setting is off; the remaining ids keep their stable meanings.
+pub(super) fn response_sections(settings: &Value) -> Vec<usize> {
+    let mut sections = vec![0, 1, 2];
+    if settings["response"]["showHeaders"] != false {
+        sections.push(3);
+    }
+    sections.push(4);
+    sections
+}
+
 pub(super) fn is_html(mime: &str) -> bool {
     mime.eq_ignore_ascii_case("text/html") || mime.eq_ignore_ascii_case("application/xhtml+xml")
 }
@@ -316,6 +331,21 @@ fn example_response(example: &Value) -> Response {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
+    #[test]
+    fn response_sections_hide_headers_without_renumbering_the_other_tabs() {
+        assert_eq!(super::response_sections(&json!({})), vec![0, 1, 2, 3, 4]);
+        assert_eq!(
+            super::response_sections(&json!({"response": {"showHeaders": false}})),
+            vec![0, 1, 2, 4]
+        );
+        assert!(super::decode_response(&json!({})));
+        assert!(!super::decode_response(
+            &json!({"request": {"decodeResponse": false}})
+        ));
+    }
+
     #[test]
     fn html_preview_preserves_content_and_discards_active_markup() {
         let result = super::safe_html(

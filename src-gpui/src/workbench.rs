@@ -456,6 +456,8 @@ impl Workbench {
     }
 
     fn refresh_body(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let decode = response_ui::decode_response(&self.doc.settings);
+        let indent = json_tree::json_indent(&self.doc.settings);
         self.html_preview = (self.res_section == 2)
             .then(|| self.response_preview())
             .flatten();
@@ -472,12 +474,21 @@ impl Workbench {
             let body = self
                 .active_response()
                 .and_then(|r| r.as_ref().ok())
+                .filter(|_| decode)
                 .filter(|r| r.pretty.is_some())
                 .map(|r| r.wire.body.as_str());
             match body {
-                Some(body) if self.json.as_ref().is_some_and(|tree| tree.is_from(body)) => {}
+                Some(body) if self.json.as_ref().is_some_and(|tree| tree.is_from(body)) => {
+                    if let Some(tree) = self.json.as_mut() {
+                        tree.set_indent(indent);
+                    }
+                }
                 Some(body) => {
-                    self.json = json_tree::JsonTree::parse(body);
+                    let mut tree = json_tree::JsonTree::parse(body);
+                    if let Some(tree) = &mut tree {
+                        tree.set_indent(indent);
+                    }
+                    self.json = tree;
                     self.json_scroll = gpui::UniformListScrollHandle::new();
                 }
                 None => self.json = None,
@@ -492,7 +503,7 @@ impl Workbench {
             .active_response()
             .and_then(|r| r.as_ref().ok())
             .map(|r| {
-                let text = r.text(self.res_section == 0);
+                let text = r.text(self.res_section == 0 && decode);
                 &text[..text.floor_char_boundary(RESPONSE_DISPLAY_BYTES)]
             });
         self.body = value.map(|value| {

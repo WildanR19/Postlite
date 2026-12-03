@@ -257,6 +257,12 @@ const PREFS: &[Pref] = &[
         "Send Cache-Control: no-cache and Pragma: no-cache headers. This does not clear server caches.",
         Control::Toggle(&["request", "disableCache"], false),
     ),
+    pref(
+        Page::Request,
+        "Decode JSON responses",
+        "Parse JSON for the Pretty view so it can be indented and folded. Raw keeps the response bytes exactly as received.",
+        Control::Toggle(&["request", "decodeResponse"], true),
+    ),
     grouped(
         Page::Request,
         "Cookies",
@@ -289,9 +295,30 @@ const PREFS: &[Pref] = &[
     ),
     pref(
         Page::Response,
+        "Syntax highlighting",
+        "Color keys, strings, numbers, and booleans in the Pretty JSON view.",
+        Control::Toggle(&["response", "syntaxHighlight"], true),
+    ),
+    pref(
+        Page::Response,
+        "JSON indent",
+        "Spaces used when pretty-printing JSON; Tab uses a single tab.",
+        Control::Choice(
+            &["response", "jsonIndent"],
+            &[("2", "2 spaces"), ("4", "4 spaces"), ("tab", "Tab")],
+        ),
+    ),
+    pref(
+        Page::Response,
         "Wrap response text",
         "",
-        Control::Toggle(&["response", "wordWrap"], false),
+        Control::Toggle(&["response", "wordWrap"], true),
+    ),
+    pref(
+        Page::Response,
+        "Show response headers",
+        "Show the Headers tab in the response pane.",
+        Control::Toggle(&["response", "showHeaders"], true),
     ),
     pref(
         Page::Response,
@@ -381,6 +408,17 @@ fn shortcut_prefs() -> impl Iterator<Item = Pref> {
 
 fn read(settings: &Value, path: Path) -> &Value {
     path.iter().fold(settings, |value, key| &value[*key])
+}
+
+fn choice_value(settings: &Value, path: Path, default: &'static str) -> String {
+    let value = read(settings, path);
+    if let Some(text) = value.as_str() {
+        return text.to_owned();
+    }
+    value
+        .as_f64()
+        .map(|number| (number.round() as i64).to_string())
+        .unwrap_or_else(|| default.to_owned())
 }
 
 fn number_value(settings: &Value, path: Path, min: i64, max: i64, default: i64) -> i64 {
@@ -737,10 +775,7 @@ impl Preferences {
                     .into_any_element()
             }
             Control::Choice(path, options) => {
-                let current = read(settings, path)
-                    .as_str()
-                    .unwrap_or(options[0].0)
-                    .to_owned();
+                let current = choice_value(settings, path, options[0].0);
                 let label = options
                     .iter()
                     .find(|(value, _)| *value == current)
@@ -1294,6 +1329,25 @@ impl Workbench {
             self.res_section = self.default_response_section();
             self.refresh_body(window, cx);
         }
+        if (section, name) == ("request", "decodeResponse")
+            || (section, name) == ("response", "jsonIndent")
+            || (section, name) == ("response", "syntaxHighlight")
+            || (section, name) == ("response", "showHeaders")
+        {
+            if (section, name) == ("response", "jsonIndent") {
+                let indent = super::json_tree::json_indent(&self.doc.settings);
+                if let Some(tree) = self.json.as_mut() {
+                    tree.set_indent(indent);
+                }
+            }
+            if (section, name) == ("response", "showHeaders")
+                && !super::response_ui::response_sections(&self.doc.settings)
+                    .contains(&self.res_section)
+            {
+                self.res_section = self.default_response_section();
+            }
+            self.refresh_body(window, cx);
+        }
         if (section, name) == ("response", "wordWrap")
             && let Some(body) = &self.body
         {
@@ -1383,6 +1437,37 @@ fn parse_settings(text: &str) -> Result<Value, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn response_preferences_match_the_webview_defaults() {
+        let toggle = |section, name| {
+            PREFS.iter().find_map(|pref| match pref.control {
+                Control::Toggle(path, default) if path == &[section, name] => Some(default),
+                _ => None,
+            })
+        };
+        assert_eq!(toggle("request", "decodeResponse"), Some(true));
+        assert_eq!(toggle("response", "wordWrap"), Some(true));
+        assert_eq!(toggle("response", "syntaxHighlight"), Some(true));
+        assert_eq!(toggle("response", "showHeaders"), Some(true));
+        assert!(PREFS.iter().any(|pref| matches!(
+            pref.control,
+            Control::Choice(path, _) if path == &["response", "jsonIndent"]
+        )));
+    }
+
+    #[test]
+    fn choice_values_accept_numbers_from_imported_settings() {
+        let settings = json!({"response": {"jsonIndent": 4}});
+        assert_eq!(
+            choice_value(&settings, &["response", "jsonIndent"], "2"),
+            "4"
+        );
+        assert_eq!(
+            choice_value(&json!({}), &["response", "jsonIndent"], "2"),
+            "2"
+        );
+    }
 
     #[test]
     fn style_cards_offer_all_six_webview_presets() {
