@@ -6,6 +6,8 @@ use serde_json::Value;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Appearance {
     Workbench,
+    Classic,
+    Focus,
     Terminal,
     Studio,
     Ledger,
@@ -84,6 +86,70 @@ const WORKBENCH: Metrics = Metrics {
     body_font: Face::Sans,
     pane_inset: 0.,
     pane_radius: 0.,
+    double_rule: false,
+    divided_tabs: false,
+    ruled_rows: false,
+    striped_rows: false,
+    gutter: 0.,
+};
+
+const CLASSIC: Metrics = Metrics {
+    top: 44.,
+    status: 26.,
+    tab_strip: 40.,
+    sidebar_heading: 38.,
+    tab: 38.,
+    tab_radius: 0.,
+    tab_gap: 2.,
+    row: 27.,
+    row_radius: 4.,
+    command: 36.,
+    command_pad: 10.,
+    radius: 6.,
+    pane_head: 38.,
+    section_tabs: 38.,
+    heading: 13.,
+    title: 15.,
+    sidebar_title: 12.,
+    kv_row: 30.,
+    chip_radius: 999.,
+    text: 13.,
+    heading_font: Face::Sans,
+    body_font: Face::Sans,
+    pane_inset: 0.,
+    pane_radius: 0.,
+    double_rule: false,
+    divided_tabs: true,
+    ruled_rows: false,
+    striped_rows: false,
+    gutter: 0.,
+};
+
+const FOCUS: Metrics = Metrics {
+    top: 52.,
+    status: 28.,
+    tab_strip: 50.,
+    sidebar_heading: 50.,
+    tab: 44.,
+    tab_radius: 10.,
+    tab_gap: 6.,
+    row: 31.,
+    row_radius: 8.,
+    command: 40.,
+    command_pad: 16.,
+    radius: 10.,
+    pane_head: 46.,
+    section_tabs: 44.,
+    heading: 15.,
+    title: 18.,
+    sidebar_title: 15.,
+    kv_row: 36.,
+    chip_radius: 999.,
+    text: 13.,
+    heading_font: Face::Sans,
+    body_font: Face::Sans,
+    pane_inset: 10.,
+    pane_radius: 14.,
     double_rule: false,
     divided_tabs: false,
     ruled_rows: false,
@@ -190,6 +256,8 @@ const LEDGER: Metrics = Metrics {
 impl Appearance {
     pub fn read(settings: &Value) -> Self {
         match settings["general"]["appearance"].as_str() {
+            Some("classic") => Self::Classic,
+            Some("focus") => Self::Focus,
             Some("terminal") => Self::Terminal,
             Some("studio") => Self::Studio,
             Some("ledger") => Self::Ledger,
@@ -200,6 +268,8 @@ impl Appearance {
     pub const fn metrics(self) -> &'static Metrics {
         match self {
             Self::Workbench => &WORKBENCH,
+            Self::Classic => &CLASSIC,
+            Self::Focus => &FOCUS,
             Self::Terminal => &TERMINAL,
             Self::Studio => &STUDIO,
             Self::Ledger => &LEDGER,
@@ -394,7 +464,12 @@ impl Palette {
     pub fn new(settings: &Value, dark: bool) -> Self {
         let choose = |night, day| rgb(if dark { night } else { day });
         let name = settings["general"]["accent"].as_str().unwrap_or("ember");
-        let (bright, deep) = accent_tones(name);
+        let appearance = Appearance::read(settings);
+        let (bright, deep) = if appearance == Appearance::Classic && name == "ember" {
+            (0xff6b35, 0xb83e0c)
+        } else {
+            accent_tones(name)
+        };
         let accent = choose(bright, deep);
         let primary = primary_fill(name, dark);
         let primary_text = ink_on(primary);
@@ -403,8 +478,23 @@ impl Palette {
         } else {
             rgb(0xffffff)
         };
-        let appearance = Appearance::read(settings);
         let surfaces = match (appearance, dark) {
+            (Appearance::Classic, true) => [
+                0x0b0d10, 0x101318, 0x151a21, 0x1c222b, 0x0e1218, 0x0c0f14, 0x242c36, 0x1a212a,
+                0xe8edf2, 0x9daebc, 0x7d8b99,
+            ],
+            (Appearance::Classic, false) => [
+                0xf4f6f8, 0xffffff, 0xf0f3f6, 0xe6ebf0, 0xf6f8fa, 0xffffff, 0xc9d2dc, 0xdce3e9,
+                0x202a35, 0x475768, 0x566575,
+            ],
+            (Appearance::Focus, true) => [
+                0x12161b, 0x181d23, 0x20262e, 0x29313b, 0x151a20, 0x101419, 0x323c48, 0x252e38,
+                0xe7edf3, 0xa9b5c2, 0x8492a2,
+            ],
+            (Appearance::Focus, false) => [
+                0xf2f5f8, 0xffffff, 0xeaf0f5, 0xdfe7ee, 0xf5f7fa, 0xffffff, 0xc4cfda, 0xdbe3ea,
+                0x1c2733, 0x465669, 0x5b6b7c,
+            ],
             (Appearance::Terminal, true) => [
                 0x101517, 0x161e20, 0x1d292b, 0x283638, 0x121a1c, 0x0c1213, 0x3b5050, 0x293939,
                 0xe2eee9, 0xb4c8c0, 0x9bafa7,
@@ -478,8 +568,16 @@ impl Palette {
             error: choose(0xff5d73, 0xba2942),
             info: choose(0x58a6ff, 0x2265a9),
             violet: choose(0xb78cff, 0x7150a5),
-            key: choose(0x9bd5df, 0x096578),
-            string: choose(0xa6dcb6, 0x236d39),
+            key: match appearance {
+                Appearance::Classic => choose(0x7fd4e6, 0x096578),
+                Appearance::Focus => choose(0x8cc9d8, 0x0f6b7c),
+                _ => choose(0x9bd5df, 0x096578),
+            },
+            string: match appearance {
+                Appearance::Classic => choose(0x8ce0a5, 0x236d39),
+                Appearance::Focus => choose(0x9ad5ad, 0x246b3d),
+                _ => choose(0xa6dcb6, 0x236d39),
+            },
         }
     }
 
@@ -600,6 +698,8 @@ mod tests {
     fn every_appearance_keeps_the_shared_layout_budget() {
         for appearance in [
             Appearance::Workbench,
+            Appearance::Classic,
+            Appearance::Focus,
             Appearance::Terminal,
             Appearance::Studio,
             Appearance::Ledger,
@@ -614,6 +714,55 @@ mod tests {
                 "{appearance:?}"
             );
         }
+    }
+
+    #[test]
+    fn classic_and_focus_are_read_from_settings() {
+        let read = |value| Appearance::read(&serde_json::json!({"general":{"appearance":value}}));
+        assert_eq!(read("classic"), Appearance::Classic);
+        assert_eq!(read("focus"), Appearance::Focus);
+        assert_eq!(read("workbench"), Appearance::Workbench);
+    }
+
+    #[test]
+    fn classic_and_focus_match_the_webview_geometry() {
+        assert_eq!(
+            (
+                Appearance::Classic.top,
+                Appearance::Classic.status,
+                Appearance::Classic.sidebar_heading,
+                Appearance::Classic.tab,
+                Appearance::Classic.command
+            ),
+            (44., 26., 38., 38., 36.)
+        );
+        assert_eq!(
+            (
+                Appearance::Focus.top,
+                Appearance::Focus.status,
+                Appearance::Focus.sidebar_heading,
+                Appearance::Focus.tab,
+                Appearance::Focus.command
+            ),
+            (52., 28., 50., 44., 40.)
+        );
+        assert_eq!(Appearance::Classic.tab_radius, 0.);
+        assert_eq!(Appearance::Focus.tab_radius, 10.);
+    }
+
+    #[test]
+    fn classic_and_focus_use_their_own_surfaces() {
+        let settings = serde_json::json!({"general":{"appearance":"classic"}});
+        let classic = Palette::new(&settings, true);
+        assert_eq!(classic.bg, rgb(0x0b0d10));
+        assert_eq!(classic.side, rgb(0x0e1218));
+        assert_eq!(classic.key, rgb(0x7fd4e6));
+
+        let settings = serde_json::json!({"general":{"appearance":"focus"}});
+        let focus = Palette::new(&settings, true);
+        assert_eq!(focus.bg, rgb(0x12161b));
+        assert_eq!(focus.side, rgb(0x151a20));
+        assert_eq!(focus.string, rgb(0x9ad5ad));
     }
 
     #[test]

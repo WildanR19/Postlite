@@ -116,12 +116,24 @@ const METHODS: &[(&str, &str)] = &[
     ("QUERY", "QUERY"),
 ];
 
-const STYLES: [(Appearance, &str, &str, &str); 4] = [
+const STYLES: [(Appearance, &str, &str, &str); 6] = [
     (
         Appearance::Workbench,
         "workbench",
         "Workbench",
         "Warm surfaces and balanced spacing.",
+    ),
+    (
+        Appearance::Classic,
+        "classic",
+        "Classic",
+        "Blue-grey surfaces and a compact v0.2.8 layout.",
+    ),
+    (
+        Appearance::Focus,
+        "focus",
+        "Focus",
+        "Spacious panels and quiet, high-contrast surfaces.",
     ),
     (
         Appearance::Terminal,
@@ -1371,6 +1383,21 @@ fn parse_settings(text: &str) -> Result<Value, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn style_cards_offer_all_six_webview_presets() {
+        assert_eq!(
+            STYLES.map(|(_, value, _, _)| value),
+            [
+                "workbench",
+                "classic",
+                "focus",
+                "terminal",
+                "studio",
+                "ledger"
+            ]
+        );
+    }
 
     #[test]
     fn settings_files_round_trip_and_reject_other_documents() {

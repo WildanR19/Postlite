@@ -1344,7 +1344,11 @@ impl Workbench {
             .gap(px(p.appearance.tab_gap))
             .overflow_x_scroll()
             .px(px(if p.appearance.divided_tabs { 0. } else { 7. }))
-            .bg(p.side)
+            .bg(if p.appearance == Appearance::Classic {
+                p.bg
+            } else {
+                p.side
+            })
             .border_b_1()
             .border_color(p.line);
         let workspace = self.workspace();
@@ -1390,6 +1394,10 @@ impl Workbench {
                         Rgba { a: 0., ..p.line }
                     })
                     .when(selected, |item| item.bg(p.raised)),
+                // Classic tabs are square and marked by an accent on top.
+                Appearance::Classic => item.when(selected, |item| {
+                    item.bg(p.panel).border_t_2().border_color(p.accent)
+                }),
                 // Ledger columns are ruled apart and underlined when active.
                 Appearance::Ledger => item
                     .relative()
