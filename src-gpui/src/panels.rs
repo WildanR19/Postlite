@@ -1023,7 +1023,55 @@ fn auth_panel(
 fn body_panel(workbench: &Workbench, body: &Value, cx: &mut Context<Workbench>) -> Div {
     let palette = &workbench.palette;
     let mode = body["mode"].as_str().unwrap_or("none");
-    let controls =
+    let current = string(&body["contentType"]).to_owned();
+    let view = cx.entity().downgrade();
+    let content_type_select = Button::new("content-type")
+        .outline()
+        .small()
+        .w(px(206.))
+        .h(px(32.))
+        .label(content_type_label(&current).to_owned())
+        .child(icon("chevron-down", palette.faint, 12.))
+        .dropdown_menu(move |mut menu, _, _| {
+            for (label, value) in CONTENT_TYPE_PRESETS {
+                let view = view.clone();
+                menu = menu.item(
+                    PopupMenuItem::new(label)
+                        .checked(value == current.as_str())
+                        .on_click(move |_, _, cx| {
+                            let _ = view.update(cx, |this, cx| {
+                                this.panel_editor = None;
+                                this.set_request_field(
+                                    FieldTarget::Body("contentType"),
+                                    json!(value),
+                                    cx,
+                                );
+                            });
+                        }),
+                );
+            }
+            // A MIME type imported from Postman or cURL stays reachable even though it is
+            // not one of the presets.
+            if !content_type_is_preset(&current) {
+                let view = view.clone();
+                let value = current.clone();
+                menu = menu.item(PopupMenuItem::new(value.clone()).checked(true).on_click(
+                    move |_, _, cx| {
+                        let value = value.clone();
+                        let _ = view.update(cx, |this, cx| {
+                            this.panel_editor = None;
+                            this.set_request_field(
+                                FieldTarget::Body("contentType"),
+                                json!(value),
+                                cx,
+                            );
+                        });
+                    },
+                ));
+            }
+            menu
+        });
+    let mut controls =
         div()
             .flex()
             .items_center()
@@ -1066,69 +1114,21 @@ fn body_panel(workbench: &Workbench, body: &Value, cx: &mut Context<Workbench>) 
                             .child(label)
                     }),
             );
+    if mode == "raw" {
+        controls = controls
+            .child(div().flex_1().min_w_0())
+            .child(content_type_select);
+    }
     let panel = div().flex().flex_col().min_h_full().child(controls);
     match mode {
-        "raw" => {
-            let current = string(&body["contentType"]).to_owned();
-            let view = cx.entity().downgrade();
-            let select = Button::new("content-type")
-                .outline()
-                .small()
-                .w(px(206.))
-                .h(px(32.))
-                .label(content_type_label(&current).to_owned())
-                .child(icon("chevron-down", palette.faint, 12.))
-                .dropdown_menu(move |mut menu, _, _| {
-                    for (label, value) in CONTENT_TYPE_PRESETS {
-                        let view = view.clone();
-                        menu = menu.item(
-                            PopupMenuItem::new(label)
-                                .checked(value == current.as_str())
-                                .on_click(move |_, _, cx| {
-                                    let _ = view.update(cx, |this, cx| {
-                                        this.panel_editor = None;
-                                        this.set_request_field(
-                                            FieldTarget::Body("contentType"),
-                                            json!(value),
-                                            cx,
-                                        );
-                                    });
-                                }),
-                        );
-                    }
-                    // A MIME type imported from Postman or cURL stays reachable even though it is
-                    // not one of the presets.
-                    if !content_type_is_preset(&current) {
-                        let view = view.clone();
-                        let value = current.clone();
-                        menu = menu.item(PopupMenuItem::new(value.clone()).checked(true).on_click(
-                            move |_, _, cx| {
-                                let value = value.clone();
-                                let _ = view.update(cx, |this, cx| {
-                                    this.panel_editor = None;
-                                    this.set_request_field(
-                                        FieldTarget::Body("contentType"),
-                                        json!(value),
-                                        cx,
-                                    );
-                                });
-                            },
-                        ));
-                    }
-                    menu
-                });
-            panel
-                .child(section_label("Content type", palette))
-                .child(select)
-                .child(editable(
-                    workbench,
-                    FieldTarget::Body("raw"),
-                    code_surface(string(&body["raw"]), 132., palette),
-                    false,
-                    "Request body",
-                    cx,
-                ))
-        }
+        "raw" => panel.child(editable(
+            workbench,
+            FieldTarget::Body("raw"),
+            code_surface(string(&body["raw"]), 132., palette),
+            false,
+            "Request body",
+            cx,
+        )),
         "form-data" | "urlencoded" => {
             let table = if mode == "form-data" {
                 Table::Multipart
