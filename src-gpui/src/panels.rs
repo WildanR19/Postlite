@@ -9,8 +9,8 @@ use crate::appearance::{Appearance, Palette, icon, mono};
 use crate::scripts::TestResult;
 use gpui::{
     AnyElement, Bounds, ClipboardItem, Context, Div, FontWeight, Hsla, InteractiveElement,
-    IntoElement, ParentElement, Rgba, Stateful, StatefulInteractiveElement, Styled, Window, canvas,
-    div, fill, point, prelude::FluentBuilder, px, size,
+    IntoElement, ParentElement, PathPromptOptions, Rgba, Stateful, StatefulInteractiveElement,
+    Styled, Window, canvas, div, fill, point, prelude::FluentBuilder, px, size,
 };
 use gpui_component::{
     Sizable,
@@ -27,6 +27,15 @@ const NODE_SECTIONS: [&str; 3] = ["Auth", "Variables", "Scripts"];
 
 fn node_section_label(index: usize) -> &'static str {
     NODE_SECTIONS.get(index).copied().unwrap_or("Auth")
+}
+
+/// The webview shows the basename of a picked file but keeps the full path in
+/// the row and in the tooltip. A trailing separator falls back to the path.
+fn file_name(path: &str) -> &str {
+    path.rsplit(['/', '\\'])
+        .next()
+        .filter(|name| !name.is_empty())
+        .unwrap_or(path)
 }
 
 /// Response tabs are filtered by the settings, but their ids stay stable so
@@ -78,6 +87,46 @@ fn content_type_is_preset(value: &str) -> bool {
 }
 
 impl Workbench {
+    pub(super) fn choose_form_file(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        index: usize,
+    ) {
+        let picker = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Select file to upload".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let selected = match picker.await {
+                Ok(Ok(Some(mut paths))) => paths.pop(),
+                Ok(Ok(None)) => None,
+                Ok(Err(error)) => {
+                    let _ = this.update_in(cx, |this, _, cx| {
+                        this.error = Some(format!("Could not open file chooser: {error}"));
+                        cx.notify();
+                    });
+                    return;
+                }
+                Err(_) => return,
+            };
+            let Some(path) = selected else {
+                return;
+            };
+            let value = path.to_string_lossy().into_owned();
+            let _ = this.update_in(cx, |this, _, cx| {
+                this.set_request_field(
+                    FieldTarget::Row(Table::Multipart, index, "value"),
+                    json!(value),
+                    cx,
+                );
+            });
+        })
+        .detach();
+    }
+
     pub(super) fn node_settings_pane(&self, cx: &mut Context<Self>) -> Div {
         let palette = &self.palette;
         let Some(node) = self.settings_node() else {
@@ -1242,11 +1291,11 @@ fn kv_table(
             && (row["secret"] == true || table == Table::Headers && sensitive_name(key));
         let value = masked_value(string(&row["value"]), mask_value);
         let displayed = if is_file {
-            value
-                .rsplit(['/', '\\'])
-                .next()
-                .filter(|name| !name.is_empty())
-                .unwrap_or("Select file…")
+            if value.is_empty() {
+                "Select file…"
+            } else {
+                file_name(value)
+            }
         } else {
             value
         };
@@ -1303,14 +1352,28 @@ fn kv_table(
                     .child(cell(if is_file { "File" } else { "Text" })),
             );
         }
-        element = element.child(editable(
-            workbench,
-            FieldTarget::Row(table, index, "value"),
-            cell(displayed.to_owned()),
-            mask_value,
-            if is_file { "File path" } else { "Value" },
-            cx,
-        ));
+        if is_file {
+            let path = string(&row["value"]);
+            element = element.child(
+                Button::new(("pick-form-file", index))
+                    .ghost()
+                    .small()
+                    .label(displayed.to_owned())
+                    .tooltip(path.to_owned())
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.choose_form_file(window, cx, index);
+                    })),
+            );
+        } else {
+            element = element.child(editable(
+                workbench,
+                FieldTarget::Row(table, index, "value"),
+                cell(displayed.to_owned()),
+                mask_value,
+                "Value",
+                cx,
+            ));
+        }
         if has_description {
             let placeholder = if description.is_empty() {
                 cell("Description").text_color(palette.faint)
@@ -1742,6 +1805,14 @@ mod tests {
         assert_eq!(NODE_SECTIONS, ["Auth", "Variables", "Scripts"]);
         assert_eq!(node_section_label(0), "Auth");
         assert_eq!(node_section_label(2), "Scripts");
+    }
+
+    #[test]
+    fn form_file_label_keeps_the_webview_basename_fallback() {
+        assert_eq!(file_name("C:\\tmp\\report.pdf"), "report.pdf");
+        assert_eq!(file_name("/tmp/report.pdf"), "report.pdf");
+        assert_eq!(file_name("report.pdf"), "report.pdf");
+        assert_eq!(file_name("C:\\tmp\\"), "C:\\tmp\\");
     }
 
     #[test]
