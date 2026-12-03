@@ -10,56 +10,86 @@ pub(super) enum FieldTarget {
     Auth(&'static str, &'static str),
     AuthType,
     Script(&'static str),
+    NodeAuth(&'static str, &'static str),
+    NodeAuthType,
+    NodeScript(&'static str),
+    NodeVariable(usize, &'static str),
 }
 
 impl FieldTarget {
     fn is_multiline(self) -> bool {
-        self == Self::Body("raw") || matches!(self, Self::Script(_))
+        self == Self::Body("raw") || matches!(self, Self::Script(_) | Self::NodeScript(_))
     }
 
-    fn value(self, request: &Value) -> &Value {
+    pub(super) fn is_node(self) -> bool {
+        matches!(
+            self,
+            Self::NodeAuth(..) | Self::NodeAuthType | Self::NodeScript(_) | Self::NodeVariable(..)
+        )
+    }
+
+    fn value(self, owner: &Value) -> &Value {
         match self {
-            Self::Row(table, index, key) => &table.rows(request)[index][key],
-            Self::Body(key) => &request["body"][key],
-            Self::Auth(kind, key) => &request["auth"][kind][key],
-            Self::AuthType => &request["auth"]["type"],
-            Self::Script(key) => &request["scripts"][key],
+            Self::Row(table, index, key) => &table.rows(owner)[index][key],
+            Self::Body(key) => &owner["body"][key],
+            Self::Auth(kind, key) | Self::NodeAuth(kind, key) => &owner["auth"][kind][key],
+            Self::AuthType | Self::NodeAuthType => &owner["auth"]["type"],
+            Self::Script(key) | Self::NodeScript(key) => &owner["scripts"][key],
+            Self::NodeVariable(index, key) => &owner["variables"][index][key],
         }
     }
 
-    fn replace(self, request: &mut Value, value: Value) -> bool {
+    fn replace(self, owner: &mut Value, value: Value) -> bool {
+        if let Self::NodeVariable(index, key) = self {
+            let Some(rows) = property(owner, "variables").and_then(|rows| rows.as_array_mut())
+            else {
+                return false;
+            };
+            let Some(row) = rows.get_mut(index) else {
+                return false;
+            };
+            let Some(field) = property(row, key) else {
+                return false;
+            };
+            if *field == value {
+                return false;
+            }
+            *field = value;
+            return true;
+        }
         let (object, key) = match self {
             Self::Row(table, index, key) => {
-                let Some(row) = table.rows_mut(request).and_then(|rows| rows.get_mut(index)) else {
+                let Some(row) = table.rows_mut(owner).and_then(|rows| rows.get_mut(index)) else {
                     return false;
                 };
                 (row, key)
             }
             Self::Body(key) => {
-                let Some(body) = property(request, "body") else {
+                let Some(body) = property(owner, "body") else {
                     return false;
                 };
                 (body, key)
             }
-            Self::Auth(kind, key) => {
-                let Some(auth) = property(request, "auth").and_then(|auth| property(auth, kind))
+            Self::Auth(kind, key) | Self::NodeAuth(kind, key) => {
+                let Some(auth) = property(owner, "auth").and_then(|auth| property(auth, kind))
                 else {
                     return false;
                 };
                 (auth, key)
             }
-            Self::AuthType => {
-                let Some(auth) = property(request, "auth") else {
+            Self::AuthType | Self::NodeAuthType => {
+                let Some(auth) = property(owner, "auth") else {
                     return false;
                 };
                 (auth, "type")
             }
-            Self::Script(key) => {
-                let Some(script) = property(request, "scripts") else {
+            Self::Script(key) | Self::NodeScript(key) => {
+                let Some(script) = property(owner, "scripts") else {
                     return false;
                 };
                 (script, key)
             }
+            Self::NodeVariable(..) => unreachable!(),
         };
         let Some(field) = property(object, key) else {
             return false;
@@ -92,10 +122,17 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(request) = self.active_request() else {
-            return;
+        let value = if target.is_node() {
+            let Some(node) = self.settings_node() else {
+                return;
+            };
+            target.value(node).as_str().unwrap_or("").to_owned()
+        } else {
+            let Some(request) = self.active_request() else {
+                return;
+            };
+            target.value(request).as_str().unwrap_or("").to_owned()
         };
-        let value = target.value(request).as_str().unwrap_or("").to_owned();
         let state = cx.new(|cx| {
             InputState::new(window, cx)
                 .multi_line(target.is_multiline())
@@ -146,20 +183,36 @@ impl Workbench {
         value: Value,
         cx: &mut Context<Self>,
     ) {
-        let owner = matches!(
-            target,
-            FieldTarget::AuthType | FieldTarget::Auth("oauth2", _)
-        )
-        .then(|| self.active_request())
-        .flatten()
-        .filter(|request| request["auth"]["type"] == "oauth2")
-        .and_then(|request| request["id"].as_str())
-        .map(|id| crate::prepare::scoped_owner(&self.workspace().id, id));
-        if self
-            .active_request_mut()
-            .is_some_and(|request| target.replace(request, value))
-        {
-            if let Some(owner) = owner {
+        let oauth_owner = if target.is_node() {
+            matches!(
+                target,
+                FieldTarget::NodeAuthType | FieldTarget::NodeAuth("oauth2", _)
+            )
+            .then(|| self.settings_node())
+            .flatten()
+            .filter(|node| node["auth"]["type"] == "oauth2")
+            .and_then(|node| node["id"].as_str())
+            .map(|id| crate::prepare::scoped_owner(&self.workspace().id, id))
+        } else {
+            matches!(
+                target,
+                FieldTarget::AuthType | FieldTarget::Auth("oauth2", _)
+            )
+            .then(|| self.active_request())
+            .flatten()
+            .filter(|request| request["auth"]["type"] == "oauth2")
+            .and_then(|request| request["id"].as_str())
+            .map(|id| crate::prepare::scoped_owner(&self.workspace().id, id))
+        };
+        let replaced = if target.is_node() {
+            self.settings_node_mut()
+                .is_some_and(|node| target.replace(node, value))
+        } else {
+            self.active_request_mut()
+                .is_some_and(|request| target.replace(request, value))
+        };
+        if replaced {
+            if let Some(owner) = oauth_owner {
                 self.session.oauth.invalidate(&owner);
             }
             self.changed(cx);
@@ -185,6 +238,28 @@ impl Workbench {
             FieldTarget::Row(table, index, "key"),
             false,
             "Key",
+            window,
+            cx,
+        );
+    }
+
+    pub(super) fn add_node_variable(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(node) = self.settings_node_mut() else {
+            return;
+        };
+        if !node["variables"].is_array() {
+            node["variables"] = json!([]);
+        }
+        let Some(rows) = node["variables"].as_array_mut() else {
+            return;
+        };
+        let index = rows.len();
+        rows.push(json!({"key":"","value":"","enabled":true,"secret":false}));
+        self.changed(cx);
+        self.edit_field(
+            FieldTarget::NodeVariable(index, "key"),
+            false,
+            "Variable key",
             window,
             cx,
         );
@@ -282,5 +357,26 @@ mod tests {
         let mut request = json!({"body": "legacy data"});
         assert!(!FieldTarget::Body("raw").replace(&mut request, json!("new")));
         assert_eq!(request["body"], "legacy data");
+    }
+
+    #[test]
+    fn node_fields_edit_the_collection_instead_of_a_request_tab() {
+        let mut node = json!({
+            "id": "collection-1",
+            "auth": {"type": "noauth", "bearer": {"token": "old"}},
+            "scripts": {"pre": "old pre", "test": "old test"},
+            "variables": [{"key": "base", "value": "https://old"}],
+        });
+        assert!(FieldTarget::NodeAuthType.replace(&mut node, json!("bearer")));
+        assert!(FieldTarget::NodeAuth("bearer", "token").replace(&mut node, json!("secret")));
+        assert!(FieldTarget::NodeScript("pre").replace(&mut node, json!("new pre")));
+        assert!(FieldTarget::NodeVariable(0, "value").replace(&mut node, json!("https://new")));
+        assert_eq!(node["auth"]["type"], "bearer");
+        assert_eq!(node["auth"]["bearer"]["token"], "secret");
+        assert_eq!(node["scripts"]["pre"], "new pre");
+        assert_eq!(node["scripts"]["test"], "old test");
+        assert_eq!(node["variables"][0]["value"], "https://new");
+        assert_eq!(node["variables"][0]["key"], "base");
+        assert!(!FieldTarget::NodeVariable(4, "value").replace(&mut node, json!("never")));
     }
 }

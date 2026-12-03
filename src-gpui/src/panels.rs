@@ -3,7 +3,7 @@ mod edit;
 pub(super) use edit::FieldEditor;
 use edit::FieldTarget;
 
-use super::Workbench;
+use super::{Workbench, name, val};
 use crate::appearance::{Appearance, Palette, icon, mono};
 use crate::scripts::TestResult;
 use gpui::{
@@ -13,7 +13,7 @@ use gpui::{
 };
 use gpui_component::{
     Sizable,
-    button::Button,
+    button::{Button, ButtonVariants},
     input::Input,
     menu::{DropdownMenu, PopupMenuItem},
     text::TextView,
@@ -22,6 +22,11 @@ use serde_json::{Value, json};
 
 const REQUEST_TABS: [&str; 5] = ["Params", "Auth", "Headers", "Body", "Scripts"];
 const RESPONSE_TABS: [&str; 5] = ["Pretty", "Raw", "Preview", "Headers", "Tests"];
+const NODE_SECTIONS: [&str; 3] = ["Auth", "Variables", "Scripts"];
+
+fn node_section_label(index: usize) -> &'static str {
+    NODE_SECTIONS.get(index).copied().unwrap_or("Auth")
+}
 const SECRET_MASK: &str = "••••••••";
 
 /// The raw body content types offered by the webview's select. The first entry clears the header
@@ -48,6 +53,207 @@ fn content_type_is_preset(value: &str) -> bool {
 }
 
 impl Workbench {
+    pub(super) fn node_settings_pane(&self, cx: &mut Context<Self>) -> Div {
+        let palette = &self.palette;
+        let Some(node) = self.settings_node() else {
+            return div();
+        };
+        let id = val(node, "id").to_owned();
+        let kind = if node["kind"] == "folder" {
+            "Folder"
+        } else {
+            "Collection"
+        };
+        let variables = node["variables"].as_array();
+        let variable_count = variables.map_or(0, |rows| {
+            rows.iter()
+                .filter(|row| row["enabled"] != false && !val(row, "key").is_empty())
+                .count()
+        });
+        let tabs = section_tabs(
+            "node-settings",
+            &NODE_SECTIONS,
+            &[0, variable_count, 0],
+            self.node_section,
+            palette,
+            cx,
+        );
+        let content = match self.node_section {
+            1 => self.node_variables_pane(&id, cx),
+            2 => div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .min_h_full()
+                .child(section_label("Pre-request script", palette))
+                .child(editable(
+                    self,
+                    FieldTarget::NodeScript("pre"),
+                    code_surface(string(&node["scripts"]["pre"]), 120., palette),
+                    false,
+                    "Pre-request script",
+                    cx,
+                ))
+                .child(section_label("Tests", palette))
+                .child(editable(
+                    self,
+                    FieldTarget::NodeScript("test"),
+                    code_surface(string(&node["scripts"]["test"]), 120., palette),
+                    false,
+                    "Tests",
+                    cx,
+                )),
+            _ => auth_panel(self, node, cx, true),
+        };
+        div()
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .bg(palette.bg)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .px(px(14.))
+                    .py(px(10.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(palette.appearance.text + 2.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(format!(
+                                "{kind} · {} · {}",
+                                name(node, kind),
+                                node_section_label(self.node_section)
+                            )),
+                    )
+                    .child(
+                        super::icon_button(
+                            "close-node-settings",
+                            "x",
+                            palette.faint,
+                            palette.hover,
+                            26.,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| this.close_node_settings(cx))),
+                    ),
+            )
+            .child(tabs)
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .p(px(14.))
+                    .overflow_hidden()
+                    .child(content),
+            )
+    }
+
+    fn node_variables_pane(&self, id: &str, cx: &mut Context<Self>) -> Div {
+        let palette = &self.palette;
+        let Some(node) = self.settings_node() else {
+            return div();
+        };
+        let mask = self.doc.settings["privacy"]["maskSecretVariables"] != false;
+        let mut table = div().flex().flex_col().gap_1().child(
+            div()
+                .flex()
+                .items_center()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(palette.faint)
+                .child(div().flex_1().child("Key"))
+                .child(div().flex_1().child("Value"))
+                .child(div().w(px(180.)).child("Options")),
+        );
+        if let Some(rows) = node["variables"].as_array() {
+            for (index, row) in rows.iter().enumerate() {
+                let mut line = div().flex().items_center().gap_1();
+                for (field, caption) in [("key", "Variable key"), ("value", "Variable value")] {
+                    let actual = val(row, field).to_owned();
+                    let shown = if field == "value" && row["secret"] == true && mask {
+                        "••••••••".to_owned()
+                    } else if actual.is_empty() {
+                        caption.to_owned()
+                    } else {
+                        actual.clone()
+                    };
+                    line = line.child(editable(
+                        self,
+                        FieldTarget::NodeVariable(index, field),
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(if actual.is_empty() {
+                                palette.faint
+                            } else {
+                                palette.text
+                            })
+                            .child(shown),
+                        false,
+                        caption,
+                        cx,
+                    ));
+                }
+                for (field, enabled, caption) in [
+                    ("enabled", row["enabled"] != false, "Enabled"),
+                    ("secret", row["secret"] == true, "Secret"),
+                ] {
+                    let resource = id.to_owned();
+                    line = line.child(
+                        div()
+                            .id((field, index))
+                            .w(px(78.))
+                            .cursor_pointer()
+                            .text_size(px(11.))
+                            .text_color(if enabled {
+                                palette.accent
+                            } else {
+                                palette.faint
+                            })
+                            .child(format!("{} {caption}", if enabled { "✓" } else { "○" }))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if let Some(row) = this.environment_row(&resource, index) {
+                                    row[field] = json!(!enabled);
+                                    this.changed(cx);
+                                }
+                            })),
+                    );
+                }
+                let resource = id.to_owned();
+                table = table.child(
+                    line.child(
+                        super::icon_button(
+                            ("delete-node-variable", index),
+                            "x",
+                            palette.faint,
+                            palette.hover,
+                            22.,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.remove_variable(&resource, index, cx)
+                        })),
+                    ),
+                );
+            }
+        }
+        table.child(
+            Button::new("add-node-variable")
+                .ghost()
+                .small()
+                .label("+ Add variable")
+                .on_click(cx.listener(|this, _, window, cx| this.add_node_variable(window, cx))),
+        )
+    }
+
     pub(super) fn request_panel(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let palette = &self.palette;
         let request = self.active_request().unwrap_or(&Value::Null);
@@ -63,14 +269,14 @@ impl Workbench {
         ];
         let tabs = section_tabs(
             "request",
-            REQUEST_TABS,
-            counts,
+            &REQUEST_TABS,
+            &counts,
             self.req_section,
             palette,
             cx,
         );
         let section = match self.req_section {
-            1 => auth_panel(self, request, cx),
+            1 => auth_panel(self, request, cx, false),
             2 => kv_table(self, headers, Table::Headers, cx).child(add_caption(
                 "+ Add header",
                 Table::Headers,
@@ -385,8 +591,8 @@ impl Workbench {
             .children(self.example_banner(cx))
             .child(section_tabs(
                 "response",
-                RESPONSE_TABS,
-                counts,
+                &RESPONSE_TABS,
+                &counts,
                 self.res_section,
                 palette,
                 cx,
@@ -488,8 +694,8 @@ fn panel_head(title: &'static str, palette: &Palette) -> Div {
 
 fn section_tabs(
     panel: &'static str,
-    labels: [&'static str; 5],
-    counts: [usize; 5],
+    labels: &[&'static str],
+    counts: &[usize],
     selected: usize,
     palette: &Palette,
     cx: &mut Context<Workbench>,
@@ -508,8 +714,9 @@ fn section_tabs(
         .overflow_x_scroll()
         .children(
             labels
-                .into_iter()
-                .zip(counts)
+                .iter()
+                .copied()
+                .zip(counts.iter().copied())
                 .enumerate()
                 .map(|(index, (label, count))| {
                     div()
@@ -544,6 +751,11 @@ fn section_tabs(
                                 if this.req_section != index {
                                     this.panel_editor = None;
                                     this.req_section = index;
+                                }
+                            } else if panel == "node-settings" {
+                                if this.node_section != index {
+                                    this.panel_editor = None;
+                                    this.node_section = index;
                                 }
                             } else if this.res_section != index {
                                 this.res_section = index;
@@ -651,9 +863,14 @@ fn code_surface(text: &str, min_height: f32, palette: &Palette) -> Div {
         .child(text.to_owned())
 }
 
-fn auth_panel(workbench: &Workbench, request: &Value, cx: &mut Context<Workbench>) -> Div {
+fn auth_panel(
+    workbench: &Workbench,
+    owner: &Value,
+    cx: &mut Context<Workbench>,
+    node: bool,
+) -> Div {
     let palette = &workbench.palette;
-    let auth = &request["auth"];
+    let auth = &owner["auth"];
     let kind = match auth["type"].as_str() {
         Some("apikey") => "apikey",
         Some("basic") => "basic",
@@ -695,6 +912,18 @@ fn auth_panel(workbench: &Workbench, request: &Value, cx: &mut Context<Workbench
         _ => &[],
     };
     let view = cx.entity().downgrade();
+    let auth_type_target = if node {
+        FieldTarget::NodeAuthType
+    } else {
+        FieldTarget::AuthType
+    };
+    let auth_field_target = move |kind: &'static str, key: &'static str| {
+        if node {
+            FieldTarget::NodeAuth(kind, key)
+        } else {
+            FieldTarget::Auth(kind, key)
+        }
+    };
     let auth_select = Button::new("auth-type")
         .outline()
         .small()
@@ -709,7 +938,7 @@ fn auth_panel(workbench: &Workbench, request: &Value, cx: &mut Context<Workbench
                     move |_, _, cx| {
                         let _ = view.update(cx, |this, cx| {
                             this.panel_editor = None;
-                            this.set_request_field(FieldTarget::AuthType, json!(id), cx);
+                            this.set_request_field(auth_type_target, json!(id), cx);
                         });
                     },
                 ));
@@ -727,7 +956,7 @@ fn auth_panel(workbench: &Workbench, request: &Value, cx: &mut Context<Workbench
             move |code, _, cx| {
                 let _ = view.update(cx, |app, cx| {
                     app.set_request_field(
-                        FieldTarget::Auth("oauth2", "grantType"),
+                        auth_field_target("oauth2", "grantType"),
                         json!(if code {
                             "authorization_code"
                         } else {
@@ -759,7 +988,7 @@ fn auth_panel(workbench: &Workbench, request: &Value, cx: &mut Context<Workbench
                 .child(section_label(name, palette))
                 .child(editable(
                     workbench,
-                    FieldTarget::Auth(kind, key),
+                    auth_field_target(kind, key),
                     code_surface(value, 32., palette),
                     masked,
                     name,
@@ -776,7 +1005,7 @@ fn auth_panel(workbench: &Workbench, request: &Value, cx: &mut Context<Workbench
             move |basic, _, cx| {
                 let _ = view.update(cx, |app, cx| {
                     app.set_request_field(
-                        FieldTarget::Auth("oauth2", "clientAuthIn"),
+                        auth_field_target("oauth2", "clientAuthIn"),
                         json!(if basic { "basic" } else { "body" }),
                         cx,
                     );
@@ -784,7 +1013,11 @@ fn auth_panel(workbench: &Workbench, request: &Value, cx: &mut Context<Workbench
             },
         ));
     }
-    panel.child(workbench.oauth_controls(cx))
+    if node {
+        panel.child(workbench.node_oauth_controls(cx))
+    } else {
+        panel.child(workbench.oauth_controls(cx))
+    }
 }
 
 fn body_panel(workbench: &Workbench, body: &Value, cx: &mut Context<Workbench>) -> Div {
@@ -1474,5 +1707,12 @@ mod tests {
         );
         assert!(!content_type_is_preset("application/vnd.api+json"));
         assert!(content_type_is_preset("text/plain"));
+    }
+
+    #[test]
+    fn node_settings_sections_match_the_webview_order() {
+        assert_eq!(NODE_SECTIONS, ["Auth", "Variables", "Scripts"]);
+        assert_eq!(node_section_label(0), "Auth");
+        assert_eq!(node_section_label(2), "Scripts");
     }
 }

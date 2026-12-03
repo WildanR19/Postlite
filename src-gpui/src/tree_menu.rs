@@ -150,7 +150,7 @@ impl Workbench {
                 self.expanded.insert(id.clone());
                 self.ask_name("New folder", NameAction::Folder(id), "", window, cx)
             }
-            MenuAction::Variables => self.variable_dialog(id, window, cx),
+            MenuAction::Variables => self.open_node_settings(id, Some(1), cx),
             MenuAction::OAuth => {
                 if let Some(node) = find_node(&self.workspace().collections, &id) {
                     let config = node["auth"]["oauth2"].clone();

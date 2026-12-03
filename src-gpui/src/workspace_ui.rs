@@ -1,11 +1,7 @@
 use super::{Rail, Workbench, name, val};
-use gpui::{
-    AppContext, Context, InteractiveElement, ParentElement, PathPromptOptions,
-    StatefulInteractiveElement, Styled, Window, div, px,
-};
+use gpui::{AppContext, Context, ParentElement, PathPromptOptions, Window};
 use gpui_component::{
-    Sizable, WindowExt,
-    button::{Button, ButtonVariants},
+    WindowExt,
     input::{Input, InputState},
 };
 use serde_json::{Value, json};
@@ -179,6 +175,9 @@ impl Workbench {
         if workspace_edit::delete_node(self.workspace_mut(), id) {
             self.forget_oauth(owners, cx);
             self.expanded.remove(id);
+            if self.selected_node.as_deref() == Some(id) {
+                self.selected_node = None;
+            }
             self.present_active(window, cx);
             self.changed(cx);
         }
@@ -244,138 +243,6 @@ impl Workbench {
         }
     }
 
-    pub(super) fn variable_dialog(&self, id: String, window: &mut Window, cx: &mut Context<Self>) {
-        let weak = cx.entity().downgrade();
-        window.open_dialog(cx, move |dialog, _, cx| {
-            let Some(view) = weak.upgrade() else {
-                return dialog;
-            };
-            let state = view.read(cx);
-            let Some(resource) = state.variable_resource(&id) else {
-                return dialog;
-            };
-            let p = &state.palette;
-            let mut table = div()
-                .id("scope-variables")
-                .max_h(px(380.))
-                .overflow_y_scroll()
-                .flex()
-                .flex_col()
-                .child(
-                    div()
-                        .flex()
-                        .px_2()
-                        .py_1()
-                        .child(div().flex_1().child("Key"))
-                        .child(div().flex_1().child("Value"))
-                        .child(div().w(px(152.)).child("Options")),
-                );
-            if let Some(rows) = resource["variables"].as_array() {
-                for (index, row) in rows.iter().enumerate() {
-                    let mut line = div()
-                        .flex()
-                        .items_center()
-                        .px_2()
-                        .py_1()
-                        .border_b_1()
-                        .border_color(p.line);
-                    for (field, caption) in [("key", "Variable key"), ("value", "Variable value")] {
-                        let actual = val(row, field).to_owned();
-                        let shown = if field == "value"
-                            && row["secret"] == true
-                            && state.doc.settings["privacy"]["maskSecretVariables"] != false
-                        {
-                            "••••••••".to_owned()
-                        } else if actual.is_empty() {
-                            caption.to_owned()
-                        } else {
-                            actual.clone()
-                        };
-                        let identifier = id.clone();
-                        let entity = weak.clone();
-                        line = line.child(
-                            div()
-                                .id((field, index))
-                                .flex_1()
-                                .cursor_text()
-                                .child(shown)
-                                .on_click(move |_, window, cx| {
-                                    let _ = entity.update(cx, |this, cx| {
-                                        this.ask_name(
-                                            caption,
-                                            NameAction::Variable {
-                                                environment: identifier.clone(),
-                                                index,
-                                                field,
-                                            },
-                                            &actual,
-                                            window,
-                                            cx,
-                                        )
-                                    });
-                                }),
-                        );
-                    }
-                    for (field, default, caption) in
-                        [("enabled", true, "Enabled"), ("secret", false, "Secret")]
-                    {
-                        let checked = row[field].as_bool().unwrap_or(default);
-                        let identifier = id.clone();
-                        let entity = weak.clone();
-                        line = line.child(
-                            Button::new((field, index))
-                                .ghost()
-                                .small()
-                                .label(format!("{} {caption}", if checked { "✓" } else { "○" }))
-                                .on_click(move |_, _, cx| {
-                                    let _ = entity.update(cx, |this, cx| {
-                                        if let Some(row) = this.environment_row(&identifier, index)
-                                        {
-                                            row[field] = json!(!checked);
-                                            this.changed(cx);
-                                        }
-                                    });
-                                }),
-                        );
-                    }
-                    let identifier = id.clone();
-                    let entity = weak.clone();
-                    table = table.child(
-                        line.child(
-                            Button::new(("delete-var", index))
-                                .ghost()
-                                .small()
-                                .label("×")
-                                .on_click(move |_, _, cx| {
-                                    let _ = entity.update(cx, |this, cx| {
-                                        this.remove_variable(&identifier, index, cx)
-                                    });
-                                }),
-                        ),
-                    );
-                }
-            }
-            let entity = weak.clone();
-            let resource_id = id.clone();
-            dialog
-                .width(px(685.))
-                .title(format!("{} variables", name(resource, "Collection")))
-                .alert()
-                .child(table)
-                .child(
-                    Button::new("scope-add")
-                        .ghost()
-                        .small()
-                        .label("+ Add variable")
-                        .on_click(move |_, window, cx| {
-                            let _ = entity.update(cx, |this, cx| {
-                                this.add_variable(resource_id.clone(), window, cx)
-                            });
-                        }),
-                )
-        });
-    }
-
     pub(super) fn confirm_workspace_delete(
         &mut self,
         id: String,
@@ -434,6 +301,7 @@ impl Workbench {
             old_active.min(self.doc.workspaces.len() - 1)
         };
         self.expanded.clear();
+        self.selected_node = None;
         self.present_active(window, cx);
         self.changed(cx);
     }

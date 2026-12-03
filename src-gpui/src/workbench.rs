@@ -107,6 +107,8 @@ pub(super) struct Workbench {
     html_preview_id: usize,
     viewing_example: Option<(String, Result<http::Response, String>)>,
     panel_editor: Option<panels::FieldEditor>,
+    selected_node: Option<String>,
+    node_section: usize,
     active_rail: Rail,
     rail_visible: bool,
     expanded: HashSet<String>,
@@ -236,6 +238,8 @@ impl Workbench {
             html_preview_id: 0,
             viewing_example: None,
             panel_editor: None,
+            selected_node: None,
+            node_section: 0,
             active_rail: Rail::Collections,
             rail_visible: true,
             expanded: HashSet::new(),
@@ -281,6 +285,42 @@ impl Workbench {
 
     fn active_request(&self) -> Option<&Value> {
         self.active_tab().filter(|tab| tab["kind"] != "environment")
+    }
+
+    fn settings_node(&self) -> Option<&Value> {
+        self.selected_node
+            .as_deref()
+            .and_then(|id| workspace_ui::find_node(&self.workspace().collections, id))
+    }
+
+    fn settings_node_mut(&mut self) -> Option<&mut Value> {
+        let id = self.selected_node.clone()?;
+        crate::workspace_edit::find_node_mut(&mut self.workspace_mut().collections, &id)
+    }
+
+    pub(super) fn open_node_settings(
+        &mut self,
+        id: String,
+        section: Option<usize>,
+        cx: &mut Context<Self>,
+    ) {
+        if workspace_ui::find_node(&self.workspace().collections, &id).is_none() {
+            return;
+        }
+        self.expanded.insert(id.clone());
+        self.selected_node = Some(id);
+        if let Some(section) = section {
+            self.node_section = section;
+        }
+        self.panel_editor = None;
+        cx.notify();
+    }
+
+    pub(super) fn close_node_settings(&mut self, cx: &mut Context<Self>) {
+        if self.selected_node.take().is_some() {
+            self.panel_editor = None;
+            cx.notify();
+        }
     }
 
     fn active_request_mut(&mut self) -> Option<&mut Value> {
@@ -534,6 +574,7 @@ impl Workbench {
             self.sync_url(cx);
             self.dismiss_cookies(window, cx);
             self.doc.active_workspace = index;
+            self.selected_node = None;
             self.expanded.clear();
             self.filter.clear();
             self.search
@@ -546,6 +587,7 @@ impl Workbench {
     fn select_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         if self.workspace().active_tab != Some(index) {
             self.sync_url(cx);
+            self.selected_node = None;
             self.workspace_mut().active_tab = Some(index);
             self.present_active(window, cx);
             self.changed(cx);
@@ -562,6 +604,7 @@ impl Workbench {
             return;
         }
         self.sync_url(cx);
+        self.selected_node = None;
         let workspace = self.workspace_mut();
         workspace.active_tab = Some(workspace.tabs.len());
         workspace.tabs.push(value);
@@ -1243,12 +1286,10 @@ impl Workbench {
                                 })),
                         )
                     })
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        // Like the webview: the caret folds the node, clicking its name opens the
-                        // node's variables so a collection can be edited directly.
-                        this.expanded.insert(open_id.clone());
-                        this.variable_dialog(open_id.clone(), window, cx);
-                        cx.notify();
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        // Like the webview: the caret folds the node, clicking its name opens
+                        // the persistent settings tab with Auth, Variables and Scripts.
+                        this.open_node_settings(open_id.clone(), None, cx);
                     }))
                     .map(|row| self.draggable_row(row, drag, cx))
                     .when(targeted, |row| {
@@ -1874,43 +1915,47 @@ impl Render for Workbench {
             .flex()
             .flex_col()
             .child(self.tab_bar(cx));
-        match self.active_tab() {
-            Some(tab) if tab["kind"] == "environment" => {
-                main = main.child(self.environment_panel(tab, cx))
+        if self.settings_node().is_some() {
+            main = main.child(self.node_settings_pane(cx));
+        } else {
+            match self.active_tab() {
+                Some(tab) if tab["kind"] == "environment" => {
+                    main = main.child(self.environment_panel(tab, cx))
+                }
+                Some(_) => {
+                    let sidebar = if self.rail_visible {
+                        self.sidebar_width()
+                    } else {
+                        0.
+                    };
+                    let can_split = window.viewport_size().width >= px(48. + sidebar + 840.);
+                    let split = can_split && self.side_by_side;
+                    let request = self.request_panel(cx);
+                    let response = self.response_panel(window, cx);
+                    let axis = if split { Axis::Width } else { Axis::Height };
+                    let size = px(self.layout_size(axis, window));
+                    let divider = self.divider(axis, window, cx);
+                    let inset = p.appearance.pane_inset;
+                    let panes = div()
+                        .min_h_0()
+                        .min_w_0()
+                        .flex_1()
+                        .flex()
+                        .when(inset > 0., |panes| panes.p(px(inset)).bg(p.side));
+                    let (panes, response) = if split {
+                        (panes, response.flex_none().w(size).h_full())
+                    } else {
+                        (panes.flex_col(), response.flex_none().h(size).w_full())
+                    };
+                    main = main.child(self.address(can_split, window, cx)).child(
+                        panes
+                            .child(request.flex_1().min_h_0().min_w_0())
+                            .child(divider)
+                            .child(response),
+                    );
+                }
+                None => main = main.child(self.empty_workspace(cx)),
             }
-            Some(_) => {
-                let sidebar = if self.rail_visible {
-                    self.sidebar_width()
-                } else {
-                    0.
-                };
-                let can_split = window.viewport_size().width >= px(48. + sidebar + 840.);
-                let split = can_split && self.side_by_side;
-                let request = self.request_panel(cx);
-                let response = self.response_panel(window, cx);
-                let axis = if split { Axis::Width } else { Axis::Height };
-                let size = px(self.layout_size(axis, window));
-                let divider = self.divider(axis, window, cx);
-                let inset = p.appearance.pane_inset;
-                let panes = div()
-                    .min_h_0()
-                    .min_w_0()
-                    .flex_1()
-                    .flex()
-                    .when(inset > 0., |panes| panes.p(px(inset)).bg(p.side));
-                let (panes, response) = if split {
-                    (panes, response.flex_none().w(size).h_full())
-                } else {
-                    (panes.flex_col(), response.flex_none().h(size).w_full())
-                };
-                main = main.child(self.address(can_split, window, cx)).child(
-                    panes
-                        .child(request.flex_1().min_h_0().min_w_0())
-                        .child(divider)
-                        .child(response),
-                );
-            }
-            None => main = main.child(self.empty_workspace(cx)),
         }
         let mut shell = div().flex_1().min_h_0().flex().child(self.rail(cx));
         if self.rail_visible {

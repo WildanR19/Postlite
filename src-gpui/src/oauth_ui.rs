@@ -120,6 +120,20 @@ impl Workbench {
         }
     }
 
+    pub(super) fn node_oauth_controls(&self, cx: &mut Context<Self>) -> Div {
+        let Some(node) = self.settings_node() else {
+            return div();
+        };
+        let Some(id) = node["id"].as_str() else {
+            return div();
+        };
+        if node["auth"]["type"] != "oauth2" {
+            return div();
+        }
+        let owner = prepare::scoped_owner(&self.workspace().id, id);
+        self.controls_for_oauth(owner, &node["auth"]["oauth2"], cx)
+    }
+
     fn controls_for_oauth(&self, owner: String, auth: &Value, cx: &mut Context<Self>) -> Div {
         let config = Config::from_auth(&owner, auth);
         let invalid = config.as_ref().err().cloned();
