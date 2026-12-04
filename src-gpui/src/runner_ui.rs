@@ -4,8 +4,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use gpui::{
-    AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement, PathPromptOptions,
-    Render, Styled, WeakEntity, Window, div, px,
+    AppContext, Context, Div, Entity, InteractiveElement, IntoElement, ParentElement,
+    PathPromptOptions, Render, StatefulInteractiveElement, Styled, WeakEntity, Window, div,
+    prelude::FluentBuilder, px,
 };
 use gpui_component::{
     Disableable, Sizable, WindowExt,
@@ -14,7 +15,7 @@ use gpui_component::{
 };
 use serde_json::Value;
 
-use crate::appearance::Palette;
+use crate::appearance::{Palette, mono};
 use crate::http;
 use crate::runner::{self, RunnerEntry, RunnerStatus};
 use crate::workspace::Workspace;
@@ -37,6 +38,7 @@ pub struct RunnerState {
     pub data_rows: Option<Vec<BTreeMap<String, String>>>,
     pub delay_ms: u32,
     pub entries: Vec<RunnerEntry>,
+    pub expanded: HashSet<usize>,
     pub stop_requested: bool,
     pub end_reason: Option<&'static str>,
     pub data_error: Option<String>,
@@ -84,6 +86,7 @@ impl RunnerDialog {
                     data_rows: None,
                     delay_ms: 0,
                     entries: Vec::new(),
+                    expanded: HashSet::new(),
                     stop_requested: false,
                     end_reason: None,
                     data_error: None,
@@ -180,6 +183,7 @@ impl RunnerDialog {
         let has_data_rows = rows.is_some();
         let delay = self.state.delay_ms as u64;
         self.state.entries = runner::plan_entries(&checked, rows.as_deref());
+        self.state.expanded.clear();
         self.state.phase = RunnerPhase::Running;
         self.state.end_reason = None;
         self.stop.store(false, Ordering::SeqCst);
@@ -412,8 +416,22 @@ impl Render for RunnerDialog {
         }
 
         if self.state.phase == RunnerPhase::Done || self.state.phase == RunnerPhase::Running {
-            for entry in &self.state.entries {
+            let mut last_iteration: Option<usize> = None;
+            for (index, entry) in self.state.entries.iter().enumerate() {
+                if self.state.data_rows.is_some() && entry.iteration != last_iteration {
+                    last_iteration = entry.iteration;
+                    if let Some(iteration) = entry.iteration {
+                        body = body.child(
+                            div()
+                                .mt(px(4.))
+                                .text_size(px(11.))
+                                .text_color(p.dim)
+                                .child(format!("Iteration {iteration}")),
+                        );
+                    }
+                }
                 let name = entry.request["name"].as_str().unwrap_or("Request");
+                let method = entry.request["method"].as_str().unwrap_or("GET");
                 let mark = match entry.status {
                     RunnerStatus::Passed => "✓",
                     RunnerStatus::Failed => "✕",
@@ -425,13 +443,49 @@ impl Render for RunnerDialog {
                     RunnerStatus::Failed => p.error,
                     _ => p.dim,
                 };
-                body = body.child(
-                    div()
-                        .flex()
-                        .gap(px(8.))
-                        .child(div().text_color(color).child(format!("{mark} {name}")))
-                        .child(div().text_color(p.dim).child(entry_meta(entry))),
-                );
+                let expandable = is_expandable(entry.status);
+                let expanded = self.state.expanded.contains(&index);
+                let mut head = div()
+                    .id(("runner-row", index))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .px(px(4.))
+                    .py(px(2.))
+                    .rounded(px(p.appearance.chip_radius))
+                    .when(expandable, |row| {
+                        row.cursor_pointer().hover(|style| style.bg(p.hover))
+                    })
+                    .child(div().text_color(color).child(mark))
+                    .child(
+                        div()
+                            .text_size(px(10.5))
+                            .font_family(mono())
+                            .text_color(p.dim)
+                            .child(method.to_owned()),
+                    )
+                    .child(div().flex_1().min_w_0().truncate().child(name.to_owned()))
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .text_color(p.dim)
+                            .child(entry_meta(entry)),
+                    );
+                if expandable {
+                    let this = cx.entity().clone();
+                    head = head.on_click(move |_, _, cx| {
+                        let _ = this.update(cx, |dialog, cx| {
+                            if !dialog.state.expanded.remove(&index) {
+                                dialog.state.expanded.insert(index);
+                            }
+                            cx.notify();
+                        });
+                    });
+                }
+                body = body.child(head);
+                if expanded {
+                    body = body.child(runner_detail(entry, p));
+                }
             }
         }
 
@@ -533,6 +587,10 @@ pub fn toggle_leaves(checked: &mut HashSet<String>, leaves: &[String], value: bo
     }
 }
 
+pub fn is_expandable(status: RunnerStatus) -> bool {
+    matches!(status, RunnerStatus::Passed | RunnerStatus::Failed)
+}
+
 pub fn entry_meta(entry: &RunnerEntry) -> String {
     match entry.status {
         RunnerStatus::Pending | RunnerStatus::Skipped => "Not run".to_owned(),
@@ -561,6 +619,60 @@ pub fn entry_meta(entry: &RunnerEntry) -> String {
             }
         }
     }
+}
+
+fn runner_detail(entry: &RunnerEntry, p: &Palette) -> Div {
+    let mut detail = div()
+        .flex()
+        .flex_col()
+        .gap(px(4.))
+        .ml(px(24.))
+        .mb(px(4.))
+        .pl(px(8.))
+        .border_l_1()
+        .border_color(p.line)
+        .text_size(px(11.));
+    if entry.results.is_empty() {
+        detail = detail.child(div().text_color(p.dim).child("– No tests"));
+    }
+    for result in &entry.results {
+        let (mark, color) = if result.passed {
+            ("✓", p.ok)
+        } else {
+            ("✕", p.error)
+        };
+        let mut line = div()
+            .flex()
+            .gap(px(6.))
+            .child(div().text_color(color).child(mark))
+            .child(div().text_color(p.text).child(result.name.clone()));
+        if let Some(message) = result.message.as_deref().filter(|text| !text.is_empty()) {
+            line = line.child(div().text_color(p.dim).child(format!("— {message}")));
+        }
+        detail = detail.child(line);
+    }
+    let body = entry
+        .response
+        .as_ref()
+        .map(|response| response.wire.body.clone())
+        .unwrap_or_default();
+    if !body.is_empty() {
+        detail = detail.child(
+            div()
+                .max_h(px(160.))
+                .overflow_hidden()
+                .rounded(px(4.))
+                .bg(p.panel)
+                .border_1()
+                .border_color(p.line)
+                .p(px(6.))
+                .font_family(mono())
+                .text_size(px(10.5))
+                .text_color(p.dim)
+                .child(body),
+        );
+    }
+    detail
 }
 
 pub(crate) fn apply_runner_writes(
@@ -694,6 +806,7 @@ mod runner_ui_tests {
             data_rows: None,
             delay_ms: 0,
             entries: Vec::new(),
+            expanded: HashSet::new(),
             stop_requested: false,
             end_reason: None,
             data_error: None,
@@ -729,6 +842,15 @@ mod runner_ui_tests {
         );
         toggle_leaves(&mut checked, &leaves, true);
         assert_eq!(checked.len(), 3);
+    }
+
+    #[test]
+    fn only_finished_entries_can_expand() {
+        assert!(!is_expandable(RunnerStatus::Pending));
+        assert!(!is_expandable(RunnerStatus::Running));
+        assert!(!is_expandable(RunnerStatus::Skipped));
+        assert!(is_expandable(RunnerStatus::Passed));
+        assert!(is_expandable(RunnerStatus::Failed));
     }
 
     #[test]
