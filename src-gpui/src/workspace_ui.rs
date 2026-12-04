@@ -434,7 +434,7 @@ impl Workbench {
                 Ok(Ok(None)) | Err(_) => return,
                 Ok(Err(error)) => vec![Err(format!("Could not open import dialog: {error}"))],
             };
-            let _ = view.update(cx, |this, cx| this.apply_imports(result, cx));
+            let _ = view.update(cx, |this, cx| this.apply_imports(result, 0, cx));
         })
         .detach();
     }
@@ -500,7 +500,7 @@ impl Workbench {
                 Dropped::Failed(error) => failures.push(error),
             }
         }
-        self.apply_imports(imports, cx);
+        self.apply_imports(imports, tabs, cx);
         if let Some(settings) = settings {
             self.apply_imported_settings(settings, window, cx);
         }
@@ -522,13 +522,22 @@ impl Workbench {
 
     /// Fold parsed imports into the workspace. Shared by the dialog and the drop target
     /// so the two entry points cannot drift.
-    fn apply_imports(&mut self, result: Vec<Result<Import, String>>, cx: &mut Context<Self>) {
+    fn apply_imports(
+        &mut self,
+        result: Vec<Result<Import, String>>,
+        tabs: usize,
+        cx: &mut Context<Self>,
+    ) {
         let mut changed = false;
         let mut reports = Vec::new();
+        let mut collections = 0usize;
+        let mut environments = 0usize;
         for outcome in result {
             match outcome {
                 Ok(import) => {
                     reports.extend(import.reports);
+                    collections += import.collections.len();
+                    environments += import.environments.len();
                     for collection in import.collections {
                         self.expanded.insert(val(&collection, "id").to_owned());
                         self.workspace_mut().collections.push(collection);
@@ -543,6 +552,9 @@ impl Workbench {
             }
         }
         self.error = (!reports.is_empty()).then(|| reports.join(" · "));
+        if let Some(summary) = import_summary(collections, environments, tabs) {
+            self.flash_notice(summary, cx);
+        }
         if changed {
             self.changed(cx);
         }
@@ -580,6 +592,20 @@ use crate::import_util::Import;
 
 /// Parse an import from raw bytes, so the file dialog and the OS drop target share one
 /// parser. `name` is only used to say which file failed.
+fn import_summary(collections: usize, environments: usize, tabs: usize) -> Option<String> {
+    let mut parts = Vec::new();
+    if collections > 0 {
+        parts.push(super::count(collections, "collection"));
+    }
+    if environments > 0 {
+        parts.push(super::count(environments, "environment"));
+    }
+    if tabs > 0 {
+        parts.push(super::count(tabs, "cURL tab"));
+    }
+    (!parts.is_empty()).then(|| format!("Imported {}.", parts.join(", ")))
+}
+
 fn import_bytes(name: &str, bytes: &[u8]) -> Result<Import, String> {
     let document: Value =
         serde_json::from_slice(bytes).map_err(|_| format!("{name}: not valid JSON"))?;
@@ -702,6 +728,19 @@ pub(super) fn find_node<'a>(nodes: &'a [Value], id: &str) -> Option<&'a Value> {
 #[cfg(test)]
 mod import_tests {
     use super::*;
+
+    #[test]
+    fn the_import_summary_names_what_arrived() {
+        assert_eq!(import_summary(0, 0, 0), None);
+        assert_eq!(
+            import_summary(1, 0, 0).as_deref(),
+            Some("Imported 1 collection.")
+        );
+        assert_eq!(
+            import_summary(2, 1, 1).as_deref(),
+            Some("Imported 2 collections, 1 environment, 1 cURL tab.")
+        );
+    }
 
     #[test]
     fn curl_scripts_are_detected_by_their_first_command_line() {

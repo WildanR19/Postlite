@@ -119,6 +119,8 @@ pub(super) struct Workbench {
     mask_secrets: bool,
     error: Option<String>,
     notice: Option<String>,
+    notice_generation: u64,
+    notice_timer: Option<Task<()>>,
     storage: Option<PathBuf>,
     session: Arc<http::Session>,
     cookies_drawer: Option<gpui::WeakEntity<cookies_ui::CookieDrawer>>,
@@ -251,6 +253,8 @@ impl Workbench {
             mask_secrets,
             error,
             notice: None,
+            notice_generation: 0,
+            notice_timer: None,
             storage,
             session,
             cookies_drawer: None,
@@ -350,6 +354,25 @@ impl Workbench {
                 let _ = view.update(cx, |this, cx| this.save_profile(cx));
             }));
         }
+        cx.notify();
+    }
+
+    /// Show a short-lived confirmation in the status bar. A newer notice
+    /// replaces an older one and cancels its clear timer.
+    pub(super) fn flash_notice(&mut self, message: String, cx: &mut Context<Self>) {
+        self.notice = Some(message);
+        self.notice_generation = self.notice_generation.wrapping_add(1);
+        let generation = self.notice_generation;
+        let timer = cx.background_executor().timer(Duration::from_millis(4000));
+        self.notice_timer = Some(cx.spawn(async move |view, cx| {
+            timer.await;
+            let _ = view.update(cx, |this, cx| {
+                if this.notice_generation == generation {
+                    this.notice = None;
+                    cx.notify();
+                }
+            });
+        }));
         cx.notify();
     }
 
