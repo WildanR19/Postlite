@@ -1197,10 +1197,32 @@ impl Workbench {
                     if !title.to_lowercase().contains(&self.filter) {
                         continue;
                     }
+                    let status = history::status_label(entry);
+                    let status_color = match history::tone(entry) {
+                        history::HistoryTone::Ok => p.ok,
+                        history::HistoryTone::Warn => p.warn,
+                        history::HistoryTone::Fail | history::HistoryTone::Err => p.error,
+                    };
+                    let latency = history::latency_label(entry);
                     list = list.child(
                         tree_row(("history", index), p, 0, false)
                             .child(method_chip(method, p, 54.))
-                            .child(div().truncate().child(title.to_owned()))
+                            .child(div().flex_1().min_w_0().truncate().child(title.to_owned()))
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .font_family(mono())
+                                    .text_size(px(10.5))
+                                    .text_color(status_color)
+                                    .child(status),
+                            )
+                            .children(latency.map(|latency| {
+                                div()
+                                    .flex_none()
+                                    .text_size(px(10.5))
+                                    .text_color(p.faint)
+                                    .child(latency)
+                            }))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 let entry = &this.workspace().history[index];
                                 if let Some(id) = entry["ref"].as_str().map(str::to_owned) {

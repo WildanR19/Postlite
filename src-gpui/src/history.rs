@@ -52,6 +52,44 @@ pub fn record(
     true
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HistoryTone {
+    Ok,
+    Warn,
+    Fail,
+    Err,
+}
+
+/// The badge a history row shows: `ERR` for transport failures, otherwise the
+/// HTTP status the server returned.
+pub fn status_label(entry: &Value) -> String {
+    if entry["ok"] != true {
+        return "ERR".into();
+    }
+    match entry["status"].as_u64() {
+        Some(0) | None => "—".into(),
+        Some(status) => status.to_string(),
+    }
+}
+
+/// 2xx is ok, 3xx neutral, 4xx/5xx failed, and a transport error is always
+/// an error — the same buckets the webview colours.
+pub fn tone(entry: &Value) -> HistoryTone {
+    if entry["ok"] != true {
+        return HistoryTone::Err;
+    }
+    match entry["status"].as_u64().unwrap_or(0) {
+        status if status < 300 => HistoryTone::Ok,
+        status if status < 400 => HistoryTone::Warn,
+        _ => HistoryTone::Fail,
+    }
+}
+
+/// Latency is only meaningful when the request actually reached the server.
+pub fn latency_label(entry: &Value) -> Option<String> {
+    (entry["ok"] == true).then(|| format!("{} ms", entry["elapsedMs"].as_u64().unwrap_or(0)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -68,5 +106,24 @@ mod tests {
         assert_eq!(workspace.history[0]["runs"], 2);
         assert_eq!(workspace.history[0]["url"], "{{secret}}/path");
         assert_eq!(workspace.history[0]["snapshot"]["examples"], json!([]));
+    }
+
+    #[test]
+    fn history_badges_match_the_webview_buckets() {
+        let ok = json!({"ok": true, "status": 204, "elapsedMs": 12});
+        assert_eq!(status_label(&ok), "204");
+        assert_eq!(tone(&ok), HistoryTone::Ok);
+        assert_eq!(latency_label(&ok).as_deref(), Some("12 ms"));
+
+        let redirect = json!({"ok": true, "status": 302, "elapsedMs": 5});
+        assert_eq!(tone(&redirect), HistoryTone::Warn);
+
+        let failed = json!({"ok": true, "status": 500, "elapsedMs": 40});
+        assert_eq!(tone(&failed), HistoryTone::Fail);
+
+        let transport = json!({"ok": false, "status": 0, "elapsedMs": 0});
+        assert_eq!(status_label(&transport), "ERR");
+        assert_eq!(tone(&transport), HistoryTone::Err);
+        assert_eq!(latency_label(&transport), None);
     }
 }
