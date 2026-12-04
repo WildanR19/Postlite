@@ -18,8 +18,6 @@ pub struct Preview {
     /// The page that was actually rendered; requests past the end clamp.
     pub page: usize,
     pub pages: usize,
-    pub width: u32,
-    pub height: u32,
     pub image: Arc<RenderImage>,
 }
 
@@ -79,8 +77,6 @@ pub fn render(bytes: &[u8], page: usize) -> Result<Preview, String> {
     Ok(Preview {
         page,
         pages: count,
-        width,
-        height,
         image: Arc::new(RenderImage::new(vec![image::Frame::new(buffer)])),
     })
 }
@@ -135,13 +131,9 @@ mod tests {
         let preview = render(&sample_pdf(), 0).unwrap();
         assert_eq!(preview.pages, 1);
         assert_eq!(preview.page, 0);
-        assert_eq!(preview.width, 300);
-        assert_eq!(preview.height, 150);
-        assert_eq!(
-            preview.image.size(0).width.0,
-            preview.width as i32,
-            "the image matches the pixmap"
-        );
+        // A 200x100pt page at 1.5x.
+        let size = preview.image.size(0);
+        assert_eq!((size.width.0, size.height.0), (300, 150));
     }
 
     #[test]
