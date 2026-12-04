@@ -9,8 +9,9 @@ use crate::appearance::{Appearance, Palette, icon, mono};
 use crate::scripts::TestResult;
 use gpui::{
     AnyElement, Bounds, ClipboardItem, Context, Div, FontWeight, Hsla, InteractiveElement,
-    IntoElement, ParentElement, PathPromptOptions, Rgba, Stateful, StatefulInteractiveElement,
-    Styled, Window, canvas, div, fill, point, prelude::FluentBuilder, px, size,
+    IntoElement, ParentElement, PathPromptOptions, Rgba, SharedString, Stateful,
+    StatefulInteractiveElement, Styled, Window, canvas, div, fill, point, prelude::FluentBuilder,
+    px, size,
 };
 use gpui_component::{
     Sizable,
@@ -486,16 +487,19 @@ impl Workbench {
                         .into_any_element(),
                     None => {
                         use super::response_ui::{content_type, is_html};
-                        let message = match content_type(&response.wire) {
+                        match content_type(&response.wire) {
                             Some(mime) if mime.eq_ignore_ascii_case("application/pdf") => {
-                                "Save the response to open it as a PDF."
+                                self.pdf_pane(cx)
                             }
-                            Some(mime) if is_html(mime) => {
-                                "This HTML response is too large to preview. Open Raw or save the response."
-                            }
-                            _ => "Preview is available for HTML responses.",
-                        };
-                        centered_message(message, palette)
+                            Some(mime) if is_html(mime) => centered_message(
+                                "This HTML response is too large to preview. Open Raw or save the response.",
+                                palette,
+                            ),
+                            _ => centered_message(
+                                "Preview is available for HTML and PDF responses.",
+                                palette,
+                            ),
+                        }
                     }
                 },
                 3 => response_headers(&response.wire.headers, self.mask_secrets, palette),
@@ -1530,7 +1534,7 @@ fn tests_pane(results: &[TestResult], palette: &Palette) -> AnyElement {
     pane.into_any_element()
 }
 
-fn centered_message(message: &'static str, palette: &Palette) -> AnyElement {
+pub(super) fn centered_message(message: impl Into<SharedString>, palette: &Palette) -> AnyElement {
     div()
         .flex()
         .flex_1()
@@ -1539,7 +1543,7 @@ fn centered_message(message: &'static str, palette: &Palette) -> AnyElement {
         .justify_center()
         .text_size(px(12.))
         .text_color(palette.dim)
-        .child(message)
+        .child(message.into())
         .into_any_element()
 }
 
