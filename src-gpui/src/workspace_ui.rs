@@ -368,23 +368,85 @@ impl Workbench {
         .detach();
     }
 
-    /// Import files dropped onto the window. Reads off the main thread and hands the
-    /// outcomes to the same branch the file dialog uses.
-    pub(super) fn import_dropped(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+    /// Import files dropped onto the window. Reads off the main thread, routes each
+    /// file by content, and folds the results into the workspace.
+    pub(super) fn import_dropped(
+        &mut self,
+        paths: Vec<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if paths.is_empty() {
             return;
         }
-        cx.spawn(async move |view, cx| {
+        cx.spawn_in(window, async move |view, cx| {
             let task = cx.background_executor().spawn(async move {
                 paths
                     .iter()
-                    .map(|path| import_path(path))
+                    .map(|path| {
+                        let name = path.display().to_string();
+                        match std::fs::read(path) {
+                            Ok(bytes) => route_bytes(&name, &bytes),
+                            Err(error) => Dropped::Failed(format!("{name}: {error}")),
+                        }
+                    })
                     .collect::<Vec<_>>()
             });
-            let result = task.await;
-            let _ = view.update(cx, |this, cx| this.apply_imports(result, cx));
+            let results = task.await;
+            let _ = view.update_in(cx, |this, window, cx| {
+                this.apply_dropped(results, window, cx)
+            });
         })
         .detach();
+    }
+
+    fn apply_dropped(
+        &mut self,
+        results: Vec<Dropped>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut imports = Vec::new();
+        let mut failures = Vec::new();
+        let mut backup = None;
+        let mut settings = None;
+        let mut tabs = 0usize;
+        for result in results {
+            match result {
+                Dropped::Import(import) => imports.push(Ok(import)),
+                Dropped::Backup(payload) => {
+                    if backup.is_some() {
+                        failures.push("Drop one backup at a time".to_owned());
+                    } else {
+                        backup = Some(payload);
+                    }
+                }
+                Dropped::Settings(value) => settings = Some(value),
+                Dropped::Curl(request) => {
+                    self.open_tab(request, window, cx);
+                    tabs += 1;
+                }
+                Dropped::Failed(error) => failures.push(error),
+            }
+        }
+        self.apply_imports(imports, cx);
+        if let Some(settings) = settings {
+            self.apply_imported_settings(settings, window, cx);
+        }
+        if let Some(payload) = backup {
+            self.restore_dialog(payload, window, cx);
+        }
+        if tabs > 0 {
+            self.changed(cx);
+        }
+        if !failures.is_empty() {
+            let joined = failures.join(" · ");
+            self.error = Some(match self.error.take() {
+                Some(existing) => format!("{existing} · {joined}"),
+                None => joined,
+            });
+        }
+        cx.notify();
     }
 
     /// Fold parsed imports into the workspace. Shared by the dialog and the drop target
@@ -450,9 +512,13 @@ use crate::import_util::Import;
 fn import_bytes(name: &str, bytes: &[u8]) -> Result<Import, String> {
     let document: Value =
         serde_json::from_slice(bytes).map_err(|_| format!("{name}: not valid JSON"))?;
-    if postman::is_collection(&document) {
+    import_document(name, &document)
+}
+
+fn import_document(name: &str, document: &Value) -> Result<Import, String> {
+    if postman::is_collection(document) {
         let loaded =
-            postman::import_collection(&document).map_err(|error| format!("{name}: {error}"))?;
+            postman::import_collection(document).map_err(|error| format!("{name}: {error}"))?;
         let mut result = Import {
             collections: vec![loaded.collection],
             ..Import::default()
@@ -464,24 +530,24 @@ fn import_bytes(name: &str, bytes: &[u8]) -> Result<Import, String> {
             ));
         }
         Ok(result)
-    } else if postman::is_environment(&document) {
+    } else if postman::is_environment(document) {
         let environment =
-            postman::import_environment(&document).map_err(|error| format!("{name}: {error}"))?;
+            postman::import_environment(document).map_err(|error| format!("{name}: {error}"))?;
         Ok(Import {
             environments: vec![environment],
             ..Import::default()
         })
-    } else if crate::insomnia::looks_like(&document) {
-        Ok(crate::insomnia::import(&document))
-    } else if crate::insomnia::is_export(&document) {
+    } else if crate::insomnia::looks_like(document) {
+        Ok(crate::insomnia::import(document))
+    } else if crate::insomnia::is_export(document) {
         let format = document["__export_format"].as_i64().unwrap_or_default();
         Err(format!(
             "{name}: Insomnia export format {format} is unsupported — re-export with format 4"
         ))
-    } else if crate::hoppscotch::looks_like_collections(&document) {
-        Ok(crate::hoppscotch::import_collections(&document))
-    } else if crate::hoppscotch::looks_like_environments(&document) {
-        Ok(crate::hoppscotch::import_environments(&document))
+    } else if crate::hoppscotch::looks_like_collections(document) {
+        Ok(crate::hoppscotch::import_collections(document))
+    } else if crate::hoppscotch::looks_like_environments(document) {
+        Ok(crate::hoppscotch::import_environments(document))
     } else {
         Err(format!("{name}: not a recognised export"))
     }
@@ -492,6 +558,62 @@ fn import_path(path: &Path) -> Result<Import, String> {
     std::fs::read(path)
         .map_err(|error| format!("{name}: {error}"))
         .and_then(|data| import_bytes(&name, &data))
+}
+
+/// What a dropped file turned out to be. The webview routes drops by content,
+/// not extension: a `.txt` holding a cURL command imports as a request.
+enum Dropped {
+    Import(Import),
+    Backup(Value),
+    Settings(Value),
+    Curl(Value),
+    Failed(String),
+}
+
+fn looks_like_curl(text: &str) -> bool {
+    let first = text
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty() && !line.starts_with('#'))
+        .unwrap_or_default();
+    match first.to_ascii_lowercase().strip_prefix("curl") {
+        Some(rest) => rest.is_empty() || rest.starts_with([' ', '\t', '.']),
+        None => false,
+    }
+}
+
+fn route_bytes(name: &str, bytes: &[u8]) -> Dropped {
+    let text = String::from_utf8_lossy(bytes);
+    let trimmed = text.trim();
+    if trimmed.starts_with('{') || trimmed.starts_with('[') {
+        if let Ok(document) = serde_json::from_str::<Value>(trimmed) {
+            if document["kind"] == "postlite.backup" {
+                return match crate::backup::decode(&document) {
+                    Ok(payload) => Dropped::Backup(payload),
+                    Err(error) => Dropped::Failed(format!("{name}: {error}")),
+                };
+            }
+            if document["kind"] == "postlite.settings" {
+                return match crate::workbench::settings_ui::parse_settings(trimmed) {
+                    Ok(settings) => Dropped::Settings(settings),
+                    Err(error) => Dropped::Failed(format!("{name}: {error}")),
+                };
+            }
+            return match import_document(name, &document) {
+                Ok(import) => Dropped::Import(import),
+                Err(error) => Dropped::Failed(error),
+            };
+        }
+    }
+    if looks_like_curl(trimmed) {
+        return match crate::curl::import(trimmed) {
+            Ok(import) => Dropped::Curl(import.request),
+            Err(error) => Dropped::Failed(format!("{name}: {error}")),
+        };
+    }
+    Dropped::Failed(format!(
+        "{name}: unsupported file (JSON exports and cURL scripts only)"
+    ))
 }
 
 pub(super) fn find_node<'a>(nodes: &'a [Value], id: &str) -> Option<&'a Value> {
@@ -509,6 +631,56 @@ pub(super) fn find_node<'a>(nodes: &'a [Value], id: &str) -> Option<&'a Value> {
 #[cfg(test)]
 mod import_tests {
     use super::*;
+
+    #[test]
+    fn curl_scripts_are_detected_by_their_first_command_line() {
+        assert!(looks_like_curl("curl https://a.test"));
+        assert!(looks_like_curl(
+            "# generated\ncurl --request POST https://a.test"
+        ));
+        assert!(looks_like_curl("CURL.exe -X GET https://a.test"));
+        assert!(looks_like_curl("  curl   "));
+        assert!(!looks_like_curl("curlx https://a.test"));
+        assert!(!looks_like_curl("echo curl https://a.test"));
+        assert!(!looks_like_curl(""));
+    }
+
+    #[test]
+    fn dropped_files_route_by_content_not_extension() {
+        let script = b"curl --request POST --url https://a.test --data-raw hi";
+        match route_bytes("request.txt", script) {
+            Dropped::Curl(request) => {
+                assert_eq!(request["method"], "POST");
+                assert_eq!(request["url"], "https://a.test");
+            }
+            _ => panic!("expected a cURL request"),
+        }
+
+        let backup = json!({
+            "kind": "postlite.backup", "version": 1,
+            "payload": {"workspaces": [{"id": "w", "name": "W"}]},
+        });
+        assert!(matches!(
+            route_bytes("b.json", backup.to_string().as_bytes()),
+            Dropped::Backup(_)
+        ));
+
+        let settings = json!({"kind": "postlite.settings", "version": 1, "settings": {}});
+        assert!(matches!(
+            route_bytes("s.json", settings.to_string().as_bytes()),
+            Dropped::Settings(_)
+        ));
+
+        let unknown = json!({"hello": "world"});
+        assert!(matches!(
+            route_bytes("x.json", unknown.to_string().as_bytes()),
+            Dropped::Failed(_)
+        ));
+        assert!(matches!(
+            route_bytes("x.txt", b"plain text"),
+            Dropped::Failed(_)
+        ));
+    }
 
     #[test]
     fn import_bytes_reports_what_it_rejected() {

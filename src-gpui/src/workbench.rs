@@ -2020,9 +2020,11 @@ impl Render for Workbench {
             // An OS file drop arrives as a drag whose payload is `ExternalPaths`
             // (`gpui/src/window.rs`, `FileDropEvent` → `active_drag`), so the root
             // view is where every dropped file lands.
-            .on_drop(cx.listener(|this, paths: &gpui::ExternalPaths, _, cx| {
-                this.import_dropped(paths.paths().to_vec(), cx)
-            }))
+            .on_drop(
+                cx.listener(|this, paths: &gpui::ExternalPaths, window, cx| {
+                    this.import_dropped(paths.paths().to_vec(), window, cx)
+                }),
+            )
             .child(self.top_bar(cx))
             .child(shell.child(main))
             .child(self.status(cx))

@@ -102,7 +102,12 @@ impl Workbench {
         .detach();
     }
 
-    fn restore_dialog(&self, payload: Value, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn restore_dialog(
+        &self,
+        payload: Value,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let entity = cx.entity().downgrade();
         let count = payload["workspaces"].as_array().map_or(1, Vec::len);
         window.open_dialog(cx, move |dialog, _, _| {

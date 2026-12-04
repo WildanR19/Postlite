@@ -1291,13 +1291,7 @@ impl Workbench {
                 .spawn(async move { parse_settings_file(&path) })
                 .await;
             let _ = view.update_in(cx, |this, window, cx| match parsed {
-                Ok(mut settings) => {
-                    let layout = this.doc.settings["gpuiLayout"].clone();
-                    if !layout.is_null() {
-                        settings["gpuiLayout"] = layout;
-                    }
-                    this.replace_settings(settings, window, cx);
-                }
+                Ok(settings) => this.apply_imported_settings(settings, window, cx),
                 Err(error) => {
                     this.error = Some(error);
                     cx.notify();
@@ -1305,6 +1299,21 @@ impl Workbench {
             });
         })
         .detach();
+    }
+
+    /// Adopt a settings document from an import or a dropped file, keeping the
+    /// window layout that belongs to this machine.
+    pub(super) fn apply_imported_settings(
+        &mut self,
+        mut settings: Value,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let layout = self.doc.settings["gpuiLayout"].clone();
+        if !layout.is_null() {
+            settings["gpuiLayout"] = layout;
+        }
+        self.replace_settings(settings, window, cx);
     }
 
     fn setting(
@@ -1417,7 +1426,7 @@ fn parse_settings_file(path: &std::path::Path) -> Result<Value, String> {
     parse_settings(&text)
 }
 
-fn parse_settings(text: &str) -> Result<Value, String> {
+pub(super) fn parse_settings(text: &str) -> Result<Value, String> {
     let document: Value = serde_json::from_str(text)
         .map_err(|error| format!("The settings file is not valid JSON: {error}"))?;
     match (
