@@ -141,4 +141,4 @@ In a separate five-run comparison of the GPUI builds before and after adding ses
 
 The response viewer renders up to 512 KiB of text. The toolbar can copy or save the full captured body, subject to the request's response-size limit. Preview displays formatted static HTML up to 256 KiB; PDFs get an **Open in browser** button that passes the captured file to the system viewer. Open Raw for complex documents, or Save to keep the file.
 
-This comparison covers startup with a saved collection, environment, and open request. Code targets beyond cURL, installer verification, and visual matching for controls and secondary screens remain in the [parity design](../docs/superpowers/specs/2026-11-26-gpui-parity-design.md).
+This comparison covers startup with a saved collection, environment, and open request. End-to-end installer verification, screenshot-level matching for controls and secondary screens, and in-panel PDF rendering (replaced by an Open in browser hand-off) remain outside this parity pass; see the [parity design](../docs/superpowers/specs/2026-11-26-gpui-parity-design.md).
