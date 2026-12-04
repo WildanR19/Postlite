@@ -243,8 +243,9 @@ postlite/
 
 ### CI and releases
 
-- Every pull request and push to `main` runs CI (`.github/workflows/ci.yml`): `cargo test` and a release build on Windows and Ubuntu, with the binaries attached as workflow artifacts.
+- Every pull request and push to `main` runs CI (`.github/workflows/ci.yml`): `cargo test` and a release build on Windows and Ubuntu, with the binaries attached as workflow artifacts. The GPUI job also runs `python3 .verify/installer-verify.py`, which checks that the NSIS script stays per-user, keeps the Tauri identity for in-place upgrades, and that the release assets replace their Tauri counterparts.
 - Releases are tag-driven. Push a `v*` tag, or run the Release workflow manually, to build the installers and attach them to a GitHub release.
+- The installer checks are static: they read the packaging scripts, so they need neither NSIS nor `rpmbuild`. Installing the resulting packages on a clean machine is still a manual release check.
 
 ### Verification harnesses
 

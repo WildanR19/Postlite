@@ -100,6 +100,12 @@ jobs:
         working-directory: src-gpui
         run: cargo test --locked
 
+      # Packaging cannot be exercised here (no NSIS/rpmbuild/appimagetool), so check the
+      # cutover invariants in the scripts themselves. The files are platform-independent.
+      - name: Verify packaging invariants
+        if: matrix.platform == 'ubuntu-22.04'
+        run: python3 .verify/installer-verify.py
+
       - name: Build
         working-directory: src-gpui
         run: cargo build --release --locked
