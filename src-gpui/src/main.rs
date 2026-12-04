@@ -4,6 +4,7 @@ mod appearance;
 mod backup;
 mod codegen;
 mod curl;
+mod export_path;
 mod find;
 mod history;
 mod hoppscotch;

@@ -171,18 +171,24 @@ impl Workbench {
 
     /// Save a generated snippet under the user's chosen path.
     pub(super) fn export_snippet(&mut self, code: String, name: &str, cx: &mut Context<Self>) {
-        let location = std::env::current_dir().unwrap_or_default();
+        let location = crate::export_path::last_dir();
         let picker = cx.prompt_for_new_path(&location, Some(name));
         cx.spawn(async move |entity, cx| {
             let result = match picker.await {
                 Ok(Ok(Some(path))) => {
-                    cx.background_executor()
+                    let target = path.clone();
+                    let written = cx
+                        .background_executor()
                         .spawn(async move {
-                            std::fs::write(&path, code).map_err(|error| {
-                                format!("Could not export {}: {error}", path.display())
+                            std::fs::write(&target, code).map_err(|error| {
+                                format!("Could not export {}: {error}", target.display())
                             })
                         })
-                        .await
+                        .await;
+                    if written.is_ok() {
+                        crate::export_path::remember(&path);
+                    }
+                    written
                 }
                 Ok(Ok(None)) | Err(_) => return,
                 Ok(Err(error)) => Err(format!("Could not open Save As: {error}")),

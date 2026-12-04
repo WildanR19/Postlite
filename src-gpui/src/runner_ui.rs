@@ -323,9 +323,9 @@ impl RunnerDialog {
                 "json",
             )
         };
-        let stamp = chrono::Utc::now().to_rfc3339().replace([':', '.'], "-");
+        let stamp = export_stamp(chrono::Utc::now());
         let name = format!("postlite-run.{stamp}.{extension}");
-        let location = std::env::current_dir().unwrap_or_default();
+        let location = crate::export_path::last_dir();
         let picker = cx.prompt_for_new_path(&location, Some(&name));
         cx.spawn_in(window, async move |this, cx| {
             let Some(path) = picker.await.ok().and_then(|result| result.ok()).flatten() else {
@@ -333,6 +333,9 @@ impl RunnerDialog {
             };
             let written = std::fs::write(&path, content)
                 .map_err(|error| format!("Could not save report: {error}"));
+            if written.is_ok() {
+                crate::export_path::remember(&path);
+            }
             let _ = this.update_in(cx, |dialog, _, cx| {
                 dialog.state.notice = written.err();
                 cx.notify();
@@ -585,6 +588,11 @@ pub fn toggle_leaves(checked: &mut HashSet<String>, leaves: &[String], value: bo
             checked.remove(id);
         }
     }
+}
+
+pub fn export_stamp(now: chrono::DateTime<chrono::Utc>) -> String {
+    now.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+        .replace([':', '.'], "-")
 }
 
 pub fn is_expandable(status: RunnerStatus) -> bool {
@@ -842,6 +850,14 @@ mod runner_ui_tests {
         );
         toggle_leaves(&mut checked, &leaves, true);
         assert_eq!(checked.len(), 3);
+    }
+
+    #[test]
+    fn the_export_stamp_matches_the_webview() {
+        let now = chrono::DateTime::parse_from_rfc3339("2026-12-04T14:33:37.123Z")
+            .unwrap()
+            .with_timezone(&chrono::Utc);
+        assert_eq!(export_stamp(now), "2026-12-04T14-33-37-123Z");
     }
 
     #[test]

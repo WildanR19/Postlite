@@ -185,7 +185,7 @@ impl Workbench {
         let binary = wire.body_b64.clone();
         let text = binary.is_none().then(|| wire.body.clone());
         let truncated = wire.truncated;
-        let location = std::env::current_dir().unwrap_or_default();
+        let location = crate::export_path::last_dir();
         let prompt = cx.prompt_for_new_path(&location, Some(&file_name));
         cx.spawn(async move |view, cx| {
             let result: Result<std::path::PathBuf, String> = match prompt.await {
@@ -212,6 +212,7 @@ impl Workbench {
             let _ = view.update(cx, |this, cx| {
                 match result {
                     Ok(path) => {
+                        crate::export_path::remember(&path);
                         this.error = None;
                         this.notice = Some(if truncated {
                             format!(
