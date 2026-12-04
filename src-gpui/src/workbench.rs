@@ -630,6 +630,30 @@ impl Workbench {
         }
     }
 
+    /// Rename the request or environment behind a tab, using the same dialog
+    /// the tree uses so both stay in sync.
+    fn rename_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.workspace().tabs.get(index) else {
+            return;
+        };
+        if tab["kind"] == "environment" {
+            let Some(id) = tab["envId"].as_str().map(str::to_owned) else {
+                return;
+            };
+            let label = self
+                .workspace()
+                .environments
+                .iter()
+                .find(|environment| environment["id"] == id.as_str())
+                .map(|environment| name(environment, "Environment").to_owned())
+                .unwrap_or_default();
+            self.ask_name("Rename", NameAction::Rename(id), &label, window, cx);
+        } else if let Some(id) = tab["id"].as_str().map(str::to_owned) {
+            let label = name(tab, "Request").to_owned();
+            self.ask_name("Rename", NameAction::Rename(id), &label, window, cx);
+        }
+    }
+
     fn open_tab(&mut self, value: Value, window: &mut Window, cx: &mut Context<Self>) {
         let kind = value["kind"].as_str().unwrap_or("request");
         let key = if kind == "environment" { "envId" } else { "id" };
@@ -1509,36 +1533,46 @@ impl Workbench {
                 );
             // Closing runs through `close_tab` one index at a time, highest
             // first, so results and the active index stay consistent.
-            tabs = tabs.child(if count > 1 {
+            tabs = tabs.child({
                 let view = view.clone();
                 entry
-                    .context_menu(move |menu, _, _| {
-                        let others = view.clone();
-                        let all = view.clone();
-                        menu.item(PopupMenuItem::new("Close others").on_click(
+                    .context_menu(move |mut menu, _, _| {
+                        let rename = view.clone();
+                        menu = menu.item(PopupMenuItem::new("Rename").on_click(
                             move |_, window, cx| {
-                                let _ = others.update(cx, |this, cx| {
-                                    for target in
-                                        crate::workspace_edit::others_to_close(count, index)
-                                    {
-                                        this.close_tab(target, window, cx);
-                                    }
-                                });
+                                let _ = rename
+                                    .update(cx, |this, cx| this.rename_tab(index, window, cx));
                             },
-                        ))
-                        .item(
-                            PopupMenuItem::new("Close all").on_click(move |_, window, cx| {
-                                let _ = all.update(cx, |this, cx| {
-                                    for target in crate::workspace_edit::all_to_close(count) {
-                                        this.close_tab(target, window, cx);
-                                    }
-                                });
-                            }),
-                        )
+                        ));
+                        if count > 1 {
+                            let others = view.clone();
+                            let all = view.clone();
+                            menu = menu
+                                .item(PopupMenuItem::new("Close others").on_click(
+                                    move |_, window, cx| {
+                                        let _ = others.update(cx, |this, cx| {
+                                            for target in
+                                                crate::workspace_edit::others_to_close(count, index)
+                                            {
+                                                this.close_tab(target, window, cx);
+                                            }
+                                        });
+                                    },
+                                ))
+                                .item(PopupMenuItem::new("Close all").on_click(
+                                    move |_, window, cx| {
+                                        let _ = all.update(cx, |this, cx| {
+                                            for target in crate::workspace_edit::all_to_close(count)
+                                            {
+                                                this.close_tab(target, window, cx);
+                                            }
+                                        });
+                                    },
+                                ));
+                        }
+                        menu
                     })
                     .into_any_element()
-            } else {
-                entry.into_any_element()
             });
         }
         tabs.child(

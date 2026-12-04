@@ -60,14 +60,21 @@ impl Workbench {
                 .label(format!("Examples  {}", entries.len()))
                 .dropdown_menu(move |mut menu, _, _| {
                     for (index, name) in &entries {
-                        let view = view.clone();
+                        let viewer = view.clone();
                         let index = *index;
                         menu = menu.item(PopupMenuItem::new(name.clone()).on_click(
                             move |_, window, cx| {
-                                let _ = view
+                                let _ = viewer
                                     .update(cx, |this, cx| this.show_example(index, window, cx));
                             },
                         ));
+                        let remover = view.clone();
+                        let label = format!("Delete “{name}”");
+                        menu =
+                            menu.item(PopupMenuItem::new(label).on_click(move |_, window, cx| {
+                                let _ = remover
+                                    .update(cx, |this, cx| this.delete_example(index, window, cx));
+                            }));
                     }
                     menu
                 }),
@@ -114,6 +121,30 @@ impl Workbench {
             Ok(example_response(example)),
         ));
         self.refresh_body(window, cx);
+        cx.notify();
+    }
+
+    fn delete_example(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(request_id) = self
+            .active_request()
+            .and_then(|request| request["id"].as_str())
+            .map(str::to_owned)
+        else {
+            return;
+        };
+        let Some(name) = workspace_edit::delete_example(self.workspace_mut(), &request_id, index)
+        else {
+            return;
+        };
+        if self
+            .viewing_example
+            .as_ref()
+            .is_some_and(|(viewing, _)| viewing == &name)
+        {
+            self.viewing_example = None;
+            self.refresh_body(window, cx);
+        }
+        self.changed(cx);
         cx.notify();
     }
 

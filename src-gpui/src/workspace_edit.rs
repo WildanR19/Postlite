@@ -158,6 +158,33 @@ pub fn delete_node(workspace: &mut Workspace, id: &str) -> bool {
     true
 }
 
+/// Delete one saved example from both the open tab and the stored request.
+/// Returns the deleted example's name so the caller can clear a banner that
+/// was showing it.
+pub fn delete_example(workspace: &mut Workspace, request_id: &str, index: usize) -> Option<String> {
+    let mut removed = None;
+    for tab in workspace
+        .tabs
+        .iter_mut()
+        .filter(|tab| tab["kind"] != "environment" && has_id(tab, request_id))
+    {
+        if let Some(rows) = tab["examples"].as_array_mut() {
+            if index < rows.len() {
+                removed = rows[index]["name"].as_str().map(str::to_owned);
+                rows.remove(index);
+            }
+        }
+    }
+    if let Some(node) = find_node_mut(&mut workspace.collections, request_id) {
+        if let Some(rows) = node["examples"].as_array_mut() {
+            if index < rows.len() {
+                rows.remove(index);
+            }
+        }
+    }
+    removed
+}
+
 fn has_id(node: &Value, id: &str) -> bool {
     node["id"].as_str() == Some(id)
 }
@@ -373,6 +400,30 @@ fn remove_node(nodes: &mut Vec<Value>, id: &str) -> bool {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn deleting_an_example_updates_the_tab_and_the_stored_request() {
+        let mut workspace = Workspace::default();
+        workspace.collections = vec![json!({"id":"c", "items":[
+            {"id":"r", "kind":"request", "examples":[{"id":"a","name":"One"},{"id":"b","name":"Two"}]}
+        ]})];
+        workspace.tabs = vec![json!({"id":"r", "kind":"request",
+            "examples":[{"id":"a","name":"One"},{"id":"b","name":"Two"}]})];
+
+        assert_eq!(
+            delete_example(&mut workspace, "r", 0).as_deref(),
+            Some("One")
+        );
+        assert_eq!(
+            workspace.tabs[0]["examples"],
+            json!([{"id":"b","name":"Two"}])
+        );
+        assert_eq!(
+            workspace.collections[0]["items"][0]["examples"],
+            json!([{"id":"b","name":"Two"}])
+        );
+        assert_eq!(delete_example(&mut workspace, "r", 9), None);
+    }
 
     #[test]
     fn duplicating_a_folder_copies_every_id_and_inserts_after_the_source() {
