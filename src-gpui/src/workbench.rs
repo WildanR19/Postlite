@@ -12,8 +12,6 @@ mod layout;
 mod oauth_ui;
 #[path = "panels.rs"]
 mod panels;
-#[path = "pdf_preview.rs"]
-mod pdf_preview;
 #[path = "pdf_ui.rs"]
 mod pdf_ui;
 #[path = "response_ui.rs"]
@@ -113,8 +111,6 @@ pub(super) struct Workbench {
     panel_editor: Option<panels::FieldEditor>,
     selected_node: Option<String>,
     node_section: usize,
-    pdf: Option<pdf_ui::PdfState>,
-    pdf_page: usize,
     active_rail: Rail,
     rail_visible: bool,
     expanded: HashSet<String>,
@@ -249,8 +245,6 @@ impl Workbench {
             panel_editor: None,
             selected_node: None,
             node_section: 0,
-            pdf: None,
-            pdf_page: 0,
             active_rail: Rail::Collections,
             rail_visible: true,
             expanded: HashSet::new(),
@@ -497,7 +491,6 @@ impl Workbench {
         if self.html_preview.is_some() {
             self.html_preview_id = self.html_preview_id.wrapping_add(1);
         }
-        self.ensure_pdf_preview(cx);
         if self.res_section > 1 {
             self.body = None;
             return;

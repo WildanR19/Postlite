@@ -919,5 +919,39 @@ pub fn open_in_browser(url: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Open a file with the platform's default handler, so a response the app does
+/// not render itself (a PDF) still opens where the user expects it. The path
+/// travels through the environment on Windows to survive spaces in temp paths.
+pub fn open_path(path: &std::path::Path) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        std::process::Command::new("powershell")
+            .env("POSTLITE_OPEN_PATH", path)
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "Start-Process -FilePath $env:POSTLITE_OPEN_PATH",
+            ])
+            .spawn()
+            .map_err(|e| e.to_string())?;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg(path)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(path)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests;

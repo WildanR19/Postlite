@@ -1,229 +1,192 @@
-//! The PDF preview tab: renders one page off the UI thread and shows it with
-//! simple page navigation.
+//! PDF responses in the Preview tab.
+//!
+//! The webview handed PDFs to the browser's built-in viewer. An embedded
+//! rasterizer was tried and worked, but it cost about 7 MB of binary and a
+//! full-page bitmap per response. The browser already has a PDF viewer, so the
+//! pane writes the captured bytes to a temp file and opens that instead.
 
-use std::collections::hash_map::DefaultHasher;
-use std::hash::{Hash, Hasher};
+use std::path::{Path, PathBuf};
 
 use base64::Engine as _;
-use gpui::{
-    AnyElement, Context, ImageSource, InteractiveElement, IntoElement, ParentElement,
-    StatefulInteractiveElement, Styled, div, img, px,
-};
+use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, div, px};
 use gpui_component::{
     Sizable,
     button::{Button, ButtonVariants},
 };
 
-use super::{Workbench, panels, pdf_preview, response_ui};
+use super::{Workbench, panels, response_ui};
 
-pub(super) struct PdfState {
-    /// Identifies the bytes this state belongs to, so a stale render cannot
-    /// overwrite a newer response.
-    fingerprint: u64,
-    /// The page this state was rendered for. A request past the end clamps, and
-    /// this records the page that was actually drawn so the next refresh does
-    /// not render it again.
-    page: usize,
-    /// `None` while the render is in flight.
-    result: Option<Result<pdf_preview::Preview, String>>,
+/// The captured bytes of a PDF response, or `None` when they cannot be turned
+/// back into a file. A truncated capture is only the head of the document, so
+/// no viewer can open it.
+fn pdf_bytes(wire: &postlite_core::ResponsePayload) -> Option<Vec<u8>> {
+    if wire.truncated {
+        return None;
+    }
+    match &wire.body_b64 {
+        Some(encoded) => base64::engine::general_purpose::STANDARD
+            .decode(encoded)
+            .ok(),
+        None => Some(wire.body.as_bytes().to_vec()),
+    }
+}
+
+/// Where the copy handed to the browser lives. The token keeps two responses
+/// with the same file name from overwriting each other while the browser still
+/// has the first one open.
+fn preview_path(dir: &Path, token: &str, name: &str) -> PathBuf {
+    dir.join("postlite").join(format!("{token}-{name}"))
+}
+
+fn size_label(bytes: usize) -> String {
+    let bytes = bytes as f64;
+    if bytes >= 1024. * 1024. {
+        format!("{:.1} MB", bytes / (1024. * 1024.))
+    } else if bytes >= 1024. {
+        format!("{:.0} KB", bytes / 1024.)
+    } else {
+        format!("{bytes:.0} B")
+    }
 }
 
 impl Workbench {
-    /// Start rendering when the Preview tab shows an untruncated PDF response.
-    /// Repeated calls for the same response are no-ops.
-    pub(super) fn ensure_pdf_preview(&mut self, cx: &mut Context<Self>) {
-        if self.res_section != 2 {
-            return;
-        }
+    pub(super) fn pdf_pane(&self, cx: &mut Context<Self>) -> AnyElement {
+        let p = &self.palette;
         let Some(Ok(response)) = self.active_response() else {
-            self.pdf = None;
-            return;
+            return panels::centered_message("Preview is available for HTML and PDF responses.", p);
         };
-        let is_pdf = response_ui::content_type(&response.wire);
-        if !is_pdf_preview(is_pdf, response.wire.truncated) {
-            self.pdf = None;
-            return;
+        let truncated = response.wire.truncated;
+        let mut card = div()
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(px(8.))
+            .max_w(px(420.))
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(p.dim)
+                    .child(if truncated {
+                        "This PDF was captured truncated.".to_owned()
+                    } else {
+                        format!("PDF response · {}", size_label(response.wire.size_bytes))
+                    }),
+            )
+            .child(
+                div()
+                    .text_size(px(11.))
+                    .text_color(p.dim)
+                    .child(if truncated {
+                        "Raise the response size limit, or save the response."
+                    } else {
+                        "The browser opens it with its own PDF viewer."
+                    }),
+            );
+        if !truncated {
+            card = card.child(
+                Button::new("pdf-open")
+                    .primary()
+                    .small()
+                    .label("Open in browser")
+                    .on_click(cx.listener(|this, _, _, cx| this.open_pdf(cx))),
+            );
         }
-        let bytes = match &response.wire.body_b64 {
-            Some(encoded) => base64::engine::general_purpose::STANDARD
-                .decode(encoded)
-                .ok(),
-            None => Some(response.wire.body.as_bytes().to_vec()),
-        };
-        let Some(bytes) = bytes else {
-            self.pdf = Some(PdfState {
-                fingerprint: 0,
-                page: 0,
-                result: Some(Err("The PDF body could not be decoded.".into())),
-            });
+        div()
+            .flex()
+            .flex_1()
+            .min_h_0()
+            .items_center()
+            .justify_center()
+            .child(card)
+            .into_any_element()
+    }
+
+    /// Write the response to a temp file and hand it to the default viewer.
+    /// The write runs off the UI thread; the open has to happen after it.
+    fn open_pdf(&mut self, cx: &mut Context<Self>) {
+        let Some(Ok(response)) = self.active_response() else {
             return;
         };
-        let page = self.pdf_page;
-        let fingerprint = fingerprint(&bytes);
-        if self
-            .pdf
-            .as_ref()
-            .is_some_and(|state| state.fingerprint == fingerprint && state.page == page)
-        {
+        let Some(bytes) = pdf_bytes(&response.wire) else {
+            self.error = Some("This PDF was captured truncated, so it cannot open.".into());
+            cx.notify();
             return;
-        }
-        self.pdf = Some(PdfState {
-            fingerprint,
-            page,
-            result: None,
-        });
+        };
+        let url = self
+            .active_request()
+            .and_then(|request| request["url"].as_str())
+            .unwrap_or("")
+            .to_owned();
+        let name = response_ui::response_file_name(&url, "application/pdf");
+        let token = uuid::Uuid::new_v4().simple().to_string();
+        let path = preview_path(&std::env::temp_dir(), &token[..8], &name);
+        let target = path.clone();
         cx.spawn(async move |view, cx| {
-            let rendered = cx
+            let written = cx
                 .background_executor()
-                .spawn(async move { pdf_preview::render(&bytes, page) })
+                .spawn(async move {
+                    if let Some(parent) = target.parent() {
+                        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+                    }
+                    std::fs::write(&target, &bytes).map_err(|e| e.to_string())?;
+                    postlite_core::session::open_path(&target)
+                })
                 .await;
-            let _ = view.update(cx, |this, cx| {
-                if this
-                    .pdf
-                    .as_ref()
-                    .is_some_and(|state| state.fingerprint == fingerprint && state.page == page)
-                {
-                    let drawn = match &rendered {
-                        Ok(preview) => {
-                            this.pdf_page = preview.page;
-                            preview.page
-                        }
-                        Err(_) => page,
-                    };
-                    this.pdf = Some(PdfState {
-                        fingerprint,
-                        page: drawn,
-                        result: Some(rendered),
-                    });
+            let _ = view.update(cx, |this, cx| match written {
+                Ok(()) => this.flash_notice("Opened the PDF in your browser.".into(), cx),
+                Err(error) => {
+                    this.error = Some(format!("Could not open the PDF: {error}"));
+                    cx.notify();
                 }
-                cx.notify();
             });
         })
         .detach();
     }
-
-    fn set_pdf_page(&mut self, page: usize, cx: &mut Context<Self>) {
-        let pages = self
-            .pdf
-            .as_ref()
-            .and_then(|state| state.result.as_ref())
-            .and_then(|result| result.as_ref().ok())
-            .map(|preview| preview.pages)
-            .unwrap_or(0);
-        if page >= pages || page == self.pdf_page {
-            return;
-        }
-        self.pdf_page = page;
-        self.ensure_pdf_preview(cx);
-        cx.notify();
-    }
-
-    pub(super) fn pdf_pane(&self, cx: &mut Context<Self>) -> AnyElement {
-        let p = &self.palette;
-        let preview = match self.pdf.as_ref() {
-            Some(PdfState {
-                result: Some(Ok(preview)),
-                ..
-            }) => preview,
-            Some(PdfState {
-                result: Some(Err(error)),
-                ..
-            }) => return panels::centered_message(error.clone(), p),
-            _ => return panels::centered_message("Rendering the PDF…", p),
-        };
-        let (page, pages) = (preview.page, preview.pages);
-        let previous = (page > 0).then(|| {
-            Button::new("pdf-previous")
-                .ghost()
-                .small()
-                .label("Previous")
-                .on_click(cx.listener(|this, _, _, cx| {
-                    let page = this.pdf_page.saturating_sub(1);
-                    this.set_pdf_page(page, cx);
-                }))
-        });
-        let next = (page + 1 < pages).then(|| {
-            Button::new("pdf-next")
-                .ghost()
-                .small()
-                .label("Next")
-                .on_click(cx.listener(|this, _, _, cx| {
-                    let page = this.pdf_page + 1;
-                    this.set_pdf_page(page, cx);
-                }))
-        });
-
-        div()
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_h_0()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .h(px(34.))
-                    .px(px(12.))
-                    .border_b_1()
-                    .border_color(p.line)
-                    .child(div().text_size(px(11.)).text_color(p.dim).child(format!(
-                        "Page {} of {}",
-                        page + 1,
-                        pages
-                    )))
-                    .child(div().flex_1())
-                    .children(previous)
-                    .children(next),
-            )
-            .child(
-                div()
-                    .id("pdf-preview")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .p(px(14.))
-                    .child(img(ImageSource::Render(preview.image.clone())).w_full()),
-            )
-            .into_any_element()
-    }
-}
-
-/// Whether the Preview tab should rasterize this response. A truncated body is
-/// only the first slice of the file, so it cannot be parsed as a PDF.
-fn is_pdf_preview(mime: Option<&str>, truncated: bool) -> bool {
-    !truncated && mime.is_some_and(|mime| mime.eq_ignore_ascii_case("application/pdf"))
-}
-
-/// Identity of a response body. Hashing the ends is enough to notice a new
-/// response without walking megabytes on the UI thread.
-fn fingerprint(bytes: &[u8]) -> u64 {
-    let mut hasher = DefaultHasher::new();
-    bytes.len().hash(&mut hasher);
-    let edge = 1024.min(bytes.len());
-    bytes[..edge].hash(&mut hasher);
-    bytes[bytes.len() - edge..].hash(&mut hasher);
-    hasher.finish()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn only_untruncated_pdf_responses_are_previewed() {
-        assert!(is_pdf_preview(Some("application/pdf"), false));
-        assert!(is_pdf_preview(Some("Application/PDF"), false));
-        assert!(!is_pdf_preview(Some("application/pdf"), true));
-        assert!(!is_pdf_preview(Some("text/html"), false));
-        assert!(!is_pdf_preview(None, false));
+    fn wire(body: &str, body_b64: Option<&str>, truncated: bool) -> postlite_core::ResponsePayload {
+        postlite_core::ResponsePayload {
+            status: 200,
+            status_text: "OK".into(),
+            headers: Vec::new(),
+            body: body.into(),
+            body_b64: body_b64.map(str::to_owned),
+            truncated,
+            elapsed_ms: 0,
+            size_bytes: 0,
+            error: None,
+            note: None,
+        }
     }
 
     #[test]
-    fn the_fingerprint_changes_with_the_bytes() {
-        let first = fingerprint(b"one");
-        assert_eq!(first, fingerprint(b"one"));
-        assert_ne!(first, fingerprint(b"two"));
-        assert_ne!(fingerprint(b"one"), fingerprint(b"one and a bit more"));
+    fn binary_bodies_come_back_as_their_original_bytes() {
+        let payload = wire("", Some("JVBERi0xLjQK"), false);
+        assert_eq!(pdf_bytes(&payload).as_deref(), Some(&b"%PDF-1.4\n"[..]));
+        let text = wire("plain", None, false);
+        assert_eq!(pdf_bytes(&text).as_deref(), Some(&b"plain"[..]));
+    }
+
+    #[test]
+    fn a_truncated_capture_is_not_opened() {
+        assert_eq!(pdf_bytes(&wire("", Some("JVBERi0xLjQK"), true)), None);
+    }
+
+    #[test]
+    fn the_preview_copy_is_named_after_the_response() {
+        let path = preview_path(Path::new("tmp"), "ab12cd34", "report.pdf");
+        assert_eq!(path.file_name().unwrap(), "ab12cd34-report.pdf");
+        assert!(path.starts_with("tmp"));
+    }
+
+    #[test]
+    fn sizes_read_the_way_the_rest_of_the_ui_writes_them() {
+        assert_eq!(size_label(512), "512 B");
+        assert_eq!(size_label(2048), "2 KB");
+        assert_eq!(size_label(1_572_864), "1.5 MB");
     }
 }
