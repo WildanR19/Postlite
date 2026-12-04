@@ -81,7 +81,7 @@ $shortcut.TargetPath = "$dir\postlite.exe"
 $shortcut.Save()
 ```
 
-Repeat the build and `Copy-Item` steps to update. The executable has no embedded icon yet, so the shortcut and taskbar show the default Windows icon.
+Repeat the build and `Copy-Item` steps to update. The executable carries the Postlite icon and its version metadata, so shortcuts, the taskbar, and Explorer's file properties show the right identity.
 
 ## Run from the repository
 

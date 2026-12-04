@@ -27,5 +27,10 @@ tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"
 url = "2.5"
 uuid = { version = "1", features = ["v4"] }
 
+# Explorer shows the app icon and file properties from the executable's own
+# resources, so the binary carries the same icon the installer uses.
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"
+
 [profile.release]
 strip = true
