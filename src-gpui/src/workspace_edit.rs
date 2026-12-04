@@ -162,6 +162,122 @@ fn has_id(node: &Value, id: &str) -> bool {
     node["id"].as_str() == Some(id)
 }
 
+/// Deep-copy a collection, folder, or request with fresh ids everywhere and
+/// insert the copy right after the source among its siblings.
+pub fn duplicate_node(workspace: &mut Workspace, id: &str) -> Option<String> {
+    let source = find_node_mut(&mut workspace.collections, id)?.clone();
+    let mut copy = source.clone();
+    regenerate_ids(&mut copy);
+    let name = source["name"].as_str().unwrap_or("Item");
+    copy["name"] = json!(format!("{name} copy"));
+    let copy_id = copy["id"].as_str()?.to_owned();
+    insert_after(&mut workspace.collections, id, &copy)?;
+    Some(copy_id)
+}
+
+fn regenerate_ids(node: &mut Value) {
+    node["id"] = json!(Uuid::new_v4().to_string());
+    if let Some(items) = node.get_mut("items").and_then(Value::as_array_mut) {
+        for item in items {
+            regenerate_ids(item);
+        }
+    }
+    if let Some(examples) = node.get_mut("examples").and_then(Value::as_array_mut) {
+        for example in examples {
+            example["id"] = json!(Uuid::new_v4().to_string());
+        }
+    }
+}
+
+fn insert_after(nodes: &mut Vec<Value>, id: &str, copy: &Value) -> Option<()> {
+    if let Some(index) = nodes.iter().position(|node| has_id(node, id)) {
+        nodes.insert(index + 1, copy.clone());
+        return Some(());
+    }
+    for node in nodes.iter_mut() {
+        if let Some(children) = children_mut(node) {
+            if insert_after(children, id, copy).is_some() {
+                return Some(());
+            }
+        }
+    }
+    None
+}
+
+fn collect_ids(node: &Value, out: &mut Vec<String>) {
+    if let Some(id) = node["id"].as_str() {
+        out.push(id.to_owned());
+    }
+    for child in node["items"].as_array().into_iter().flatten() {
+        collect_ids(child, out);
+    }
+}
+
+/// Move a collection into another workspace. Environments belong to a
+/// workspace, so the collection's environment link cannot follow, and tabs
+/// open on requests inside it close with the move.
+pub fn move_collection(
+    document: &mut crate::workspace::Document,
+    id: &str,
+    target_workspace: &str,
+) -> Result<String, String> {
+    let from = document
+        .workspaces
+        .iter()
+        .position(|workspace| workspace.collections.iter().any(|node| has_id(node, id)))
+        .ok_or_else(|| "That collection no longer exists.".to_owned())?;
+    let to = document
+        .workspaces
+        .iter()
+        .position(|workspace| workspace.id == target_workspace)
+        .ok_or_else(|| "That workspace no longer exists.".to_owned())?;
+    if from == to {
+        return Err("The collection is already in that workspace.".into());
+    }
+    let at = document.workspaces[from]
+        .collections
+        .iter()
+        .position(|node| has_id(node, id))
+        .unwrap();
+    let mut collection = document.workspaces[from].collections.remove(at);
+    let mut ids = Vec::new();
+    collect_ids(&collection, &mut ids);
+    collection["environmentId"] = Value::Null;
+
+    let workspace = &mut document.workspaces[from];
+    let active = workspace.active_tab;
+    let mut retained_active = None;
+    let mut old_index = 0;
+    let mut new_index = 0;
+    workspace.tabs.retain(|tab| {
+        let keep = tab["kind"] == "environment" || !ids.iter().any(|id| has_id(tab, id));
+        if keep {
+            if active == Some(old_index) {
+                retained_active = Some(new_index);
+            }
+            new_index += 1;
+        }
+        old_index += 1;
+        keep
+    });
+    workspace.active_tab = retained_active.or_else(|| workspace.tabs.len().checked_sub(1));
+
+    let favorite = collection["favorite"] == true;
+    let target_name = document.workspaces[to].name.clone();
+    let target = &mut document.workspaces[to];
+    let at = if favorite {
+        target
+            .collections
+            .iter()
+            .take_while(|node| node["favorite"] == true)
+            .count()
+    } else {
+        target.collections.len()
+    };
+    target.collections.insert(at, collection);
+    Ok(target_name)
+}
+
 fn children_mut(node: &mut Value) -> Option<&mut Vec<Value>> {
     match node["kind"].as_str() {
         Some("request" | "environment") => None,
@@ -257,6 +373,68 @@ fn remove_node(nodes: &mut Vec<Value>, id: &str) -> bool {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn duplicating_a_folder_copies_every_id_and_inserts_after_the_source() {
+        let mut workspace = Workspace::default();
+        workspace.collections = vec![
+            json!({"id":"c", "name":"API", "items":[
+                {"id":"f", "kind":"folder", "name":"Reports", "items":[
+                    {"id":"r", "kind":"request", "name":"List",
+                     "examples":[{"id":"ex", "name":"Example"}]}
+                ]}
+            ]}),
+            json!({"id":"other", "name":"Other", "items":[]}),
+        ];
+        let copy = duplicate_node(&mut workspace, "f").unwrap();
+
+        let items = workspace.collections[0]["items"].as_array().unwrap();
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[1]["id"], copy);
+        assert_eq!(items[1]["name"], "Reports copy");
+        assert_ne!(items[1]["items"][0]["id"], "r");
+        assert_ne!(items[1]["items"][0]["examples"][0]["id"], "ex");
+        assert_eq!(items[1]["items"][0]["examples"][0]["name"], "Example");
+        // The source keeps its own ids.
+        assert_eq!(items[0]["items"][0]["id"], "r");
+    }
+
+    #[test]
+    fn moving_a_collection_clears_its_environment_and_closes_its_tabs() {
+        let mut document = crate::workspace::Document::default();
+        let mut alpha = Workspace::default();
+        alpha.id = "a".into();
+        alpha.name = "Alpha".into();
+        alpha.collections = vec![
+            json!({"id":"fav", "name":"Fav", "favorite":true, "items":[]}),
+            json!({"id":"c", "name":"Mover", "favorite":false,
+                   "environmentId":"env", "items":[
+                {"id":"r", "kind":"request", "name":"R"}
+            ]}),
+        ];
+        alpha.tabs = vec![json!({"id":"r", "kind":"request", "name":"R"})];
+        alpha.active_tab = Some(0);
+        let mut beta = Workspace::default();
+        beta.id = "b".into();
+        beta.name = "Beta".into();
+        document.workspaces = vec![alpha, beta];
+
+        let target = move_collection(&mut document, "c", "b").unwrap();
+        assert_eq!(target, "Beta");
+        assert_eq!(document.workspaces[0].collections.len(), 1);
+        assert!(document.workspaces[0].tabs.is_empty());
+        assert_eq!(document.workspaces[0].active_tab, None);
+        assert_eq!(document.workspaces[1].collections[0]["id"], "c");
+        assert!(document.workspaces[1].collections[0]["environmentId"].is_null());
+        assert_eq!(
+            move_collection(&mut document, "c", "b").unwrap_err(),
+            "The collection is already in that workspace."
+        );
+        assert_eq!(
+            move_collection(&mut document, "missing", "a").unwrap_err(),
+            "That collection no longer exists."
+        );
+    }
 
     #[test]
     fn creates_unique_collections_environments_and_nested_folders() {

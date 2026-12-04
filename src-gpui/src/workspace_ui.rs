@@ -1,7 +1,8 @@
 use super::{Rail, Workbench, name, val};
-use gpui::{AppContext, Context, ParentElement, PathPromptOptions, Window};
+use gpui::{AppContext, Context, ParentElement, PathPromptOptions, Styled, Window, div, px};
 use gpui_component::{
     WindowExt,
+    button::Button,
     input::{Input, InputState},
 };
 use serde_json::{Value, json};
@@ -180,6 +181,76 @@ impl Workbench {
             }
             self.present_active(window, cx);
             self.changed(cx);
+        }
+    }
+
+    /// Copy a collection, folder, or request next to itself. Tabs stay on the
+    /// original; the copy is a separate node with fresh ids.
+    pub(super) fn duplicate_resource(&mut self, id: String, cx: &mut Context<Self>) {
+        if workspace_edit::duplicate_node(self.workspace_mut(), &id).is_some() {
+            self.expanded.insert(id);
+            self.changed(cx);
+        }
+        cx.notify();
+    }
+
+    /// Pick the workspace a collection should move to.
+    pub(super) fn open_move_dialog(
+        &mut self,
+        id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let targets = self
+            .doc
+            .workspaces
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| *index != self.doc.active_workspace)
+            .map(|(_, workspace)| (workspace.id.clone(), workspace.name.clone()))
+            .collect::<Vec<_>>();
+        let entity = cx.entity().downgrade();
+        window.open_dialog(cx, move |dialog, _, _| {
+            let mut body = div().flex().flex_col().gap(px(6.));
+            if targets.is_empty() {
+                body = body.child("There is no other workspace yet.");
+            }
+            for (index, (workspace_id, workspace_name)) in targets.iter().enumerate() {
+                let entity = entity.clone();
+                let collection = id.clone();
+                let target = workspace_id.clone();
+                body = body.child(
+                    Button::new(("move-to-workspace", index))
+                        .outline()
+                        .label(workspace_name.clone())
+                        .on_click(move |_, window, cx| {
+                            window.close_dialog(cx);
+                            let _ = entity.update(cx, |this, cx| {
+                                this.move_collection_to(&collection, &target, cx)
+                            });
+                        }),
+                );
+            }
+            dialog
+                .title("Move to another workspace")
+                .width(px(420.))
+                .child(body)
+        });
+    }
+
+    fn move_collection_to(&mut self, id: &str, target: &str, cx: &mut Context<Self>) {
+        match workspace_edit::move_collection(&mut self.doc, id, target) {
+            Ok(_) => {
+                self.expanded.remove(id);
+                if self.selected_node.as_deref() == Some(id) {
+                    self.selected_node = None;
+                }
+                self.changed(cx);
+            }
+            Err(error) => {
+                self.error = Some(error);
+                cx.notify();
+            }
         }
     }
 

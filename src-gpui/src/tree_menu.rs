@@ -14,6 +14,8 @@ use gpui::{
 pub(super) enum MenuAction {
     Rename,
     Favorite,
+    Duplicate,
+    Move,
     NewFolder,
     Variables,
     OAuth,
@@ -28,6 +30,8 @@ impl MenuAction {
             Self::Rename => "Rename",
             Self::Favorite if favorite => "Remove from favorites",
             Self::Favorite => "Add to favorites",
+            Self::Duplicate => "Duplicate",
+            Self::Move => "Move to another workspace",
             Self::NewFolder => "New folder",
             Self::Variables => "Variables",
             Self::OAuth => "OAuth 2.0 settings",
@@ -41,6 +45,8 @@ impl MenuAction {
         match self {
             Self::Rename => "pencil",
             Self::Favorite => "star",
+            Self::Duplicate => "copy",
+            Self::Move => "export",
             Self::NewFolder => "folder-plus",
             Self::Variables => "braces",
             Self::OAuth => "gear",
@@ -55,6 +61,15 @@ impl MenuAction {
         let mut actions = vec![Some(Self::Rename)];
         if kind == MenuKind::Collection {
             actions.push(Some(Self::Favorite));
+        }
+        if matches!(
+            kind,
+            MenuKind::Collection | MenuKind::Folder | MenuKind::Request
+        ) {
+            actions.push(Some(Self::Duplicate));
+        }
+        if kind == MenuKind::Collection {
+            actions.push(Some(Self::Move));
         }
         if matches!(kind, MenuKind::Collection | MenuKind::Folder) {
             actions.extend([
@@ -146,6 +161,8 @@ impl Workbench {
                 self.ask_name("Rename", NameAction::Rename(id), &menu.label, window, cx)
             }
             MenuAction::Favorite => self.toggle_favorite(id, cx),
+            MenuAction::Duplicate => self.duplicate_resource(id, cx),
+            MenuAction::Move => self.open_move_dialog(id, window, cx),
             MenuAction::NewFolder => {
                 self.expanded.insert(id.clone());
                 self.ask_name("New folder", NameAction::Folder(id), "", window, cx)
@@ -319,6 +336,8 @@ mod tests {
             [
                 Some(Rename),
                 Some(Favorite),
+                Some(Duplicate),
+                Some(Move),
                 Some(NewFolder),
                 None,
                 Some(Variables),
@@ -339,6 +358,7 @@ mod tests {
             MenuAction::for_item(MenuKind::Folder, false),
             [
                 Some(Rename),
+                Some(Duplicate),
                 Some(NewFolder),
                 None,
                 Some(Variables),
@@ -349,7 +369,11 @@ mod tests {
         );
         assert_eq!(
             MenuAction::for_item(MenuKind::Request, false),
-            [Some(Rename), None, Some(Delete)]
+            [Some(Rename), Some(Duplicate), None, Some(Delete)]
+        );
+        assert_eq!(
+            MenuAction::for_item(MenuKind::Environment, true),
+            [Some(Rename), Some(Export), None, Some(Delete)]
         );
     }
 
