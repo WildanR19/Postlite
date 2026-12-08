@@ -1,14 +1,11 @@
 use super::Workbench;
 use crate::appearance::{icon, mono};
 use gpui::{
-    Context, ElementId, Focusable, InteractiveElement, IntoElement, ParentElement,
-    StatefulInteractiveElement, Styled, Window, anchored, deferred, div, px,
+    Context, ElementId, Focusable, FontWeight, InteractiveElement, IntoElement, KeyDownEvent,
+    ParentElement, Rgba, StatefulInteractiveElement, Styled, Window, anchored, deferred, div, point,
+    px,
 };
-use gpui_component::{
-    RopeExt, Sizable,
-    button::Button,
-    menu::{DropdownMenu, PopupMenuItem},
-};
+use gpui_component::{RopeExt, Sizable, button::Button};
 use regex::Regex;
 use serde_json::Value;
 use std::{collections::HashSet, ops::Range, sync::LazyLock};
@@ -104,7 +101,10 @@ impl Workbench {
             return None;
         }
         let p = &self.palette;
-        let (cyan, text, dim, error) = (p.cyan, p.text, p.dim, p.error);
+        let (cyan, violet, dim, faint, warn, error) =
+            (p.cyan, p.violet, p.dim, p.faint, p.warn, p.error);
+        let (hover, line, soft_line, surface, radius) =
+            (p.hover, p.line, p.soft_line, p.panel, p.appearance.radius);
         let count = entries.len();
         let resolved = resolved_url(&live, |key| {
             entries
@@ -112,88 +112,194 @@ impl Workbench {
                 .find(|(name, _)| name == key)
                 .and_then(|(_, hit)| hit.clone())
         });
-        Some(
-            Button::new("variable-peek")
-                .outline()
-                .small()
-                .h(px(22.))
-                .mr(px(5.))
-                .text_color(cyan)
+        // Own everything the popover needs: its content builder is 'static and
+        // re-renders on each frame, so no borrow of `self` can cross into it.
+        let rows: Vec<(String, String, String, bool)> = entries
+            .iter()
+            .map(|(key, hit)| {
+                (
+                    format!("{{{{{key}}}}}"),
+                    hit.as_ref()
+                        .map_or_else(|| "undefined".to_owned(), |hit| hit.value.clone()),
+                    hit.as_ref().map_or_else(
+                        || "not defined in any scope".to_owned(),
+                        |hit| hit.scope.clone(),
+                    ),
+                    hit.is_none(),
+                )
+            })
+            .collect();
+
+        // The web overlay starts at the left edge of the whole URL box, not at
+        // the `{ } N` chip on its right. Anchor there so the sheet lines up with
+        // the method control above it.
+        let anchor = point(
+            self.url_bounds.left() + px(14.),
+            self.url_bounds.bottom() - px(2.),
+        );
+        let chip = Button::new("variable-peek-trigger")
+            .outline()
+            .small()
+            .h(px(22.))
+            .mr(px(5.))
+            .text_color(cyan)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .text_size(px(11.))
+                    .child(icon("braces", cyan, 13.))
+                    .child(count.to_string()),
+            )
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.variable_peek_open = !this.variable_peek_open;
+                if this.variable_peek_open {
+                    this.variable_focus.focus(window);
+                }
+                cx.notify();
+            }));
+        let mut host = div().flex_none().child(chip);
+        if self.variable_peek_open {
+            let mut sheet = div()
+                .id("variable-peek-sheet")
+                .track_focus(&self.variable_focus)
+                .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                    if event.keystroke.key == "escape" {
+                        this.variable_peek_open = false;
+                        cx.notify();
+                    }
+                }))
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .w(px(640.))
+                .max_h(px(320.))
+                .overflow_y_scroll()
+                .p(px(12.))
+                .rounded(px(radius + 3.))
+                .border_1()
+                .border_color(line)
+                .bg(surface)
                 .child(
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(4.))
+                        .justify_between()
                         .text_size(px(11.))
-                        .child(icon("braces", cyan, 13.))
-                        .child(count.to_string()),
-                )
-                .dropdown_menu(move |mut menu, _, _| {
-                    for (key, hit) in &entries {
-                        let token = format!("{{{{{key}}}}}");
-                        let value = hit
-                            .as_ref()
-                            .map_or_else(|| "undefined".to_owned(), |hit| hit.value.clone());
-                        let scope = hit.as_ref().map_or_else(
-                            || "not defined in any scope".to_owned(),
-                            |hit| hit.scope.clone(),
-                        );
-                        let missing = hit.is_none();
-                        menu = menu.item(PopupMenuItem::element(move |_, _| {
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(faint)
+                        .child("Variables in URL")
+                        .child(
                             div()
+                                .id("variable-peek-close")
                                 .flex()
                                 .items_center()
-                                .gap(px(8.))
-                                .w(px(340.))
+                                .gap(px(5.))
+                                .font_weight(FontWeight::NORMAL)
+                                .cursor_pointer()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.variable_peek_open = false;
+                                    cx.notify();
+                                }))
                                 .child(
                                     div()
-                                        .font_family(mono())
-                                        .text_size(px(11.))
-                                        .text_color(if missing { error } else { cyan })
-                                        .child(token.clone()),
-                                )
-                                .child(icon("caret", dim, 10.))
-                                .child(
-                                    div()
-                                        .font_family(mono())
-                                        .text_size(px(11.))
-                                        .text_color(text)
-                                        .truncate()
-                                        .child(value.clone()),
-                                )
-                                .child(
-                                    div()
-                                        .ml_auto()
+                                        .px(px(5.))
+                                        .py(px(1.))
+                                        .rounded(px(4.))
+                                        .border_1()
+                                        .border_color(line)
                                         .text_size(px(10.))
-                                        .text_color(dim)
-                                        .child(scope.clone()),
+                                        .child("Esc"),
                                 )
-                        }));
-                    }
-                    menu = menu.item(PopupMenuItem::separator());
-                    let resolved = resolved.clone();
-                    menu.item(PopupMenuItem::element(move |_, _| {
+                                .child("close"),
+                        ),
+                );
+            for (token, value, scope, missing) in &rows {
+                sheet = sheet.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .px(px(8.))
+                        .py(px(6.))
+                        .rounded(px(radius))
+                        .border_1()
+                        .border_color(if *missing {
+                            Rgba { a: 0.35, ..warn }.blend(soft_line)
+                        } else {
+                            soft_line
+                        })
+                        .bg(if *missing {
+                            Rgba { a: 0.07, ..warn }.blend(hover)
+                        } else {
+                            hover
+                        })
+                        .child(
+                            div()
+                                .font_family(mono())
+                                .text_size(px(11.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(if *missing { error } else { violet })
+                                .whitespace_nowrap()
+                                .child(token.clone()),
+                        )
+                        .child(icon("caret", faint, 10.))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .font_family(mono())
+                                .text_size(px(12.))
+                                .text_color(if *missing { warn } else { cyan })
+                                .truncate()
+                                .child(value.clone()),
+                        )
+                        .child(
+                            div()
+                                .max_w(px(180.))
+                                .text_size(px(10.5))
+                                .text_color(faint)
+                                .truncate()
+                                .child(scope.clone()),
+                        ),
+                );
+            }
+            sheet = sheet.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.))
+                    .pt(px(8.))
+                    .border_t_1()
+                    .border_color(soft_line)
+                    .child(
                         div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(4.))
-                            .w(px(340.))
-                            .child(
-                                div()
-                                    .text_size(px(10.))
-                                    .text_color(dim)
-                                    .child("Resolved URL"),
-                            )
-                            .child(
-                                div()
-                                    .font_family(mono())
-                                    .text_size(px(11.))
-                                    .text_color(text)
-                                    .child(resolved.clone()),
-                            )
-                    }))
-                }),
-        )
+                            .text_size(px(11.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(faint)
+                            .child("Resolved URL"),
+                    )
+                    .child(
+                        div()
+                            .font_family(mono())
+                            .text_size(px(12.))
+                            .text_color(dim)
+                            .whitespace_normal()
+                            .child(resolved.clone()),
+                    ),
+            );
+            host = host.child(
+                deferred(
+                    anchored()
+                        .position(anchor)
+                        .snap_to_window_with_margin(px(8.))
+                        .child(sheet),
+                )
+                .with_priority(2),
+            );
+        }
+        Some(host)
     }
 
     /// Every key the active request can resolve, nearest scope first so a folder

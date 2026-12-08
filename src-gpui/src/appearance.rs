@@ -62,27 +62,27 @@ pub struct Metrics {
 }
 
 const WORKBENCH: Metrics = Metrics {
-    top: 50.,
+    top: 52.,
     status: 26.,
-    tab_strip: 40.,
-    sidebar_heading: 43.,
+    tab_strip: 42.,
+    sidebar_heading: 41.,
     tab: 33.,
-    tab_radius: 6.,
+    tab_radius: 9.,
     tab_gap: 3.,
-    row: 27.,
-    row_radius: 5.,
-    command: 40.,
+    row: 28.,
+    row_radius: 7.,
+    command: 38.,
     command_pad: 12.,
-    radius: 8.,
-    pane_head: 39.,
-    section_tabs: 40.,
-    heading: 14.,
-    title: 16.,
-    sidebar_title: 13.,
+    radius: 9.,
+    pane_head: 38.,
+    section_tabs: 38.,
+    heading: 12.,
+    title: 17.,
+    sidebar_title: 13.5,
     kv_row: 32.,
-    chip_radius: 6.,
+    chip_radius: 999.,
     text: 13.,
-    heading_font: Face::Sans,
+    heading_font: Face::Display,
     body_font: Face::Sans,
     pane_inset: 0.,
     pane_radius: 0.,
@@ -293,15 +293,18 @@ pub enum Face {
     Sans,
     Mono,
     Serif,
+    /// A technical grotesque for wordmark, pane labels, and table headings.
+    Display,
 }
 
 impl Face {
     pub fn family(self) -> &'static str {
-        let [sans, mono, serif] = *FAMILIES.get_or_init(|| fallback_families(&[]));
+        let [sans, mono, serif, display] = *FAMILIES.get_or_init(|| fallback_families(&[]));
         match self {
             Self::Sans => sans,
             Self::Mono => mono,
             Self::Serif => serif,
+            Self::Display => display,
         }
     }
 }
@@ -310,22 +313,24 @@ pub fn mono() -> &'static str {
     Face::Mono.family()
 }
 
-static FAMILIES: OnceLock<[&'static str; 3]> = OnceLock::new();
+static FAMILIES: OnceLock<[&'static str; 4]> = OnceLock::new();
 
 #[cfg(target_os = "macos")]
-const CANDIDATES: [&[&str]; 3] = [
+const CANDIDATES: [&[&str]; 4] = [
     &[".AppleSystemUIFont"],
     &["SF Mono", "Menlo", "Monaco"],
     &["New York", "Charter", "Georgia", "Times New Roman"],
+    &["DIN Alternate", "Avenir Next", ".AppleSystemUIFont"],
 ];
 #[cfg(target_os = "windows")]
-const CANDIDATES: [&[&str]; 3] = [
+const CANDIDATES: [&[&str]; 4] = [
     &["Segoe UI"],
     &["Cascadia Mono", "Consolas", "Courier New"],
     &["Georgia", "Cambria", "Times New Roman"],
+    &["Bahnschrift", "Segoe UI"],
 ];
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-const CANDIDATES: [&[&str]; 3] = [
+const CANDIDATES: [&[&str]; 4] = [
     &[
         "Inter",
         "Noto Sans",
@@ -350,13 +355,21 @@ const CANDIDATES: [&[&str]; 3] = [
         "Liberation Serif",
         "Georgia",
     ],
+    &[
+        "Barlow",
+        "Archivo",
+        "Inter",
+        "Noto Sans",
+        "DejaVu Sans",
+        "Liberation Sans",
+    ],
 ];
 
 /// Picks the first preferred family of each role that is installed. The
 /// generic CSS names are a last resort: the Linux text system does not map
 /// them, so `serif` and `monospace` otherwise render in the default sans.
-fn fallback_families(installed: &[String]) -> [&'static str; 3] {
-    const GENERIC: [&str; 3] = ["sans-serif", "monospace", "serif"];
+fn fallback_families(installed: &[String]) -> [&'static str; 4] {
+    const GENERIC: [&str; 4] = ["sans-serif", "monospace", "serif", "sans-serif"];
     std::array::from_fn(|role| {
         CANDIDATES[role]
             .iter()
@@ -520,12 +533,12 @@ impl Palette {
                 0x2d2d24, 0x525242, 0x5f5e4d,
             ],
             (Appearance::Workbench, true) => [
-                0x1b1815, 0x251f1b, 0x2e2721, 0x3a3029, 0x211c18, 0x191613, 0x483c33, 0x362c25,
-                0xfff3e5, 0xd1c1b2, 0xb2a092,
+                0x141110, 0x26211b, 0x2c2621, 0x383029, 0x1b1815, 0x1a1611, 0x3d342c, 0x2c2520,
+                0xf8eee2, 0xcbbaa9, 0x9c8a7a,
             ],
             (Appearance::Workbench, false) => [
-                0xf8f4eb, 0xfffaf1, 0xf0e9de, 0xe8ddcf, 0xf1ebe0, 0xfffdf7, 0xcfc1b2, 0xe3d8c9,
-                0x261c16, 0x56483e, 0x6a594d,
+                0xeee4d5, 0xfffdf8, 0xf7f0e4, 0xece2d2, 0xf4ecdf, 0xfffefb, 0xd5c6b1, 0xe6dbc9,
+                0x241a14, 0x56483e, 0x6f5f52,
             ],
         };
         let [
@@ -561,7 +574,7 @@ impl Palette {
             primary_text,
             primary_hover: tint(primary, edge, 0.10),
             primary_active: tint(primary, edge, 0.19),
-            selected: tint(side, accent, if dark { 0.15 } else { 0.10 }),
+            selected: tint(side, accent, if dark { 0.10 } else { 0.07 }),
             cyan: choose(0x35c9dd, 0x096b7b),
             ok: choose(0x46d68c, 0x176b42),
             warn: choose(0xf2b544, 0x825400),
@@ -686,11 +699,13 @@ mod tests {
     #[test]
     fn font_roles_prefer_installed_families_and_never_return_empty() {
         let installed = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
-        let [_, mono, serif] = fallback_families(&installed(&[CANDIDATES[1][2], CANDIDATES[2][1]]));
+        let [_, mono, serif, display] =
+            fallback_families(&installed(&[CANDIDATES[1][2], CANDIDATES[2][1]]));
         assert_eq!((mono, serif), (CANDIDATES[1][2], CANDIDATES[2][1]));
+        assert_eq!(display, "sans-serif");
         assert_eq!(
             fallback_families(&installed(&["Nothing Matching"])),
-            ["sans-serif", "monospace", "serif"]
+            ["sans-serif", "monospace", "serif", "sans-serif"]
         );
     }
 

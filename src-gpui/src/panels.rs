@@ -747,6 +747,12 @@ fn inset_pane<E: Styled>(pane: E, palette: &Palette) -> E {
 }
 
 fn panel_head(title: &'static str, palette: &Palette) -> Div {
+    // Workbench treats the pane label as an instrument caption: quiet, wide-ish,
+    // set in the display face. The older appearances keep their bright heading.
+    let workbench = matches!(
+        palette.appearance,
+        Appearance::Workbench | Appearance::Studio
+    );
     div()
         .flex()
         .items_center()
@@ -766,8 +772,16 @@ fn panel_head(title: &'static str, palette: &Palette) -> Div {
             div()
                 .font_family(palette.appearance.heading_font.family())
                 .text_size(px(palette.appearance.heading))
-                .font_weight(FontWeight::BOLD)
-                .text_color(palette.text)
+                .font_weight(if workbench {
+                    FontWeight::SEMIBOLD
+                } else {
+                    FontWeight::BOLD
+                })
+                .text_color(if workbench {
+                    palette.dim
+                } else {
+                    palette.text
+                })
                 .child(title),
         )
 }
@@ -821,10 +835,13 @@ fn section_tabs(
                         })
                         .text_size(px(palette.appearance.text))
                         .font_weight(FontWeight::MEDIUM)
+                        .when(selected == section, |tab| {
+                            tab.font_weight(FontWeight::SEMIBOLD)
+                        })
                         .text_color(if selected == section {
-                            palette.accent
+                            palette.text
                         } else {
-                            palette.dim
+                            palette.faint
                         })
                         .hover(|style| style.text_color(palette.text))
                         .on_click(cx.listener(move |this, _, window, cx| {
@@ -1415,6 +1432,9 @@ fn kv_table(
 }
 
 fn checkbox(checked: bool, palette: &Palette) -> Div {
+    // State, not action: a warm neutral box keeps the accent for Send, the
+    // active request, and one primary button per screen.
+    let fill = mix(palette.input, palette.text, 0.8);
     div()
         .flex()
         .items_center()
@@ -1429,17 +1449,9 @@ fn checkbox(checked: bool, palette: &Palette) -> Div {
                 .size(px(14.))
                 .rounded(px(4.))
                 .border_1()
-                .border_color(if checked {
-                    palette.accent
-                } else {
-                    palette.line
-                })
-                .bg(if checked {
-                    palette.accent
-                } else {
-                    palette.input
-                })
-                .children(checked.then(|| icon("check", palette.accent_text, 10.))),
+                .border_color(if checked { fill } else { palette.line })
+                .bg(if checked { fill } else { palette.input })
+                .children(checked.then(|| icon("check", palette.panel, 10.))),
         )
 }
 
@@ -1679,6 +1691,11 @@ pub(super) fn dot_grid(palette: &Palette) -> impl IntoElement {
 
 fn translucent(color: Rgba, a: f32) -> Rgba {
     Rgba { a, ..color }
+}
+
+/// Opaque blend of `color` into `base`, for tints that must not stack.
+fn mix(base: Rgba, color: Rgba, amount: f32) -> Rgba {
+    base.blend(Rgba { a: amount, ..color })
 }
 
 fn sensitive_name(name: &str) -> bool {

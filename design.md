@@ -13,17 +13,19 @@ The desktop app is a workbench for sending and inspecting API requests. Its visu
 
 ## Palette
 
+Three materials carry the interface: a graphite chassis (top bar, rail, sidebar, tab strip), warm paper for the request, and a recessed well for the response. Depth comes from a 1px top highlight on each plate and from the surface ladder, not from drop shadows.
+
 The default accent is ember. The eight accent presets change action and focus colors. Request methods, response statuses, and syntax retain consistent semantic colors.
 
 | Token | Dark | Light |
 | --- | --- | --- |
-| `--bg-0` response and rail | `#1b1815` | `#f8f4eb` |
-| `--bg-1` request paper | `#251f1b` | `#fffaf1` |
-| `--bg-2` raised controls | `#2e2721` | `#f0e9de` |
-| `--bg-3` hover | `#3a3029` | `#e8ddcf` |
-| `--bg-side` sidebar and chrome | `#211c18` | `#f1ebe0` |
-| `--line` | `#483c33` | `#cfc1b2` |
-| `--fg` | `#fff3e5` | `#261c16` |
+| `--bg-0` response well, rail, status bar | `#141110` | `#eee4d5` |
+| `--bg-1` request paper | `#26211b` | `#fffdf8` |
+| `--bg-2` raised controls | `#2c2621` | `#f7f0e4` |
+| `--bg-3` hover | `#383029` | `#ece2d2` |
+| `--bg-side` chassis | `#1b1815` | `#f4ecdf` |
+| `--line` | `#3d342c` | `#d5c6b1` |
+| `--fg` | `#f8eee2` | `#241a14` |
 | `--accent` ember | `#ff8964` | `#ae3218` |
 
 `ui/styles.css` owns the tokens. Theme, accent, and workbench style use `data-theme`, `data-accent`, and `data-appearance` on the root element.
@@ -43,7 +45,8 @@ The Workbench style setting is independent of light and dark mode and the accent
 
 ## Type and movement
 
-- Use the system sans stack for controls and headings and the mono stack for URLs, code, methods, and metrics. Status metrics use tabular numbers.
+- Set the wordmark, pane labels, table headings, and numerals in Bahnschrift, a DIN-derived grotesque that reads as an instrument face. Body text stays in Segoe UI Variable; URLs, code, methods, and metrics use Cascadia Code. Both fall back gracefully where they are absent.
+- Verbs in the tree and tab strip are colored mono text with a 3px hue tick. The filled method block is reserved for the address bar, so the active request carries the loud version and the list stays quiet.
 - Use weight, surface contrast, and short rules for hierarchy. The Send button has a solid accent fill in Workbench, outlined accent in Classic, and a quiet neutral fill with an accent outline in Focus. The selected tab and focused controls use the active accent.
-- Keep the shell flat. Use shadows on the floating popovers and drawers. The empty workspace can use the quiet dot pattern.
+- Keep the shell flat. Use shadows on the floating popovers and drawers. The empty workspace and the idle response fade their dot grid out at the edges.
 - Keep hover and pane transitions at 140 ms and 200 ms. Respect the system reduced-motion preference and expose both resize handles to keyboard users.

@@ -101,6 +101,8 @@ pub(super) struct Workbench {
     find_query: Entity<InputState>,
     find_at: Option<usize>,
     url_bounds: Bounds<gpui::Pixels>,
+    variable_peek_open: bool,
+    variable_focus: gpui::FocusHandle,
     body: Option<Entity<InputState>>,
     json: Option<json_tree::JsonTree>,
     tree_menu: Option<tree_menu::TreeMenu>,
@@ -234,6 +236,8 @@ impl Workbench {
             find_open: false,
             find_at: None,
             url_bounds: Bounds::default(),
+            variable_peek_open: false,
+            variable_focus: cx.focus_handle(),
             filter: String::new(),
             body: None,
             json: None,
@@ -904,7 +908,7 @@ impl Workbench {
                     .gap(px(7.))
                     .text_size(px(12.))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(icon("grid", p.accent, 14.))
+                    .child(icon("grid", p.faint, 14.))
                     .child(workspace_label.clone())
                     .child(icon("chevron-down", p.faint, 12.)),
             )
@@ -986,7 +990,7 @@ impl Workbench {
                     .small()
                     .h(px(32.))
                     .bg(p.side)
-                    .child(icon("globe", p.accent, 14.))
+                    .child(icon("globe", p.faint, 14.))
                     .label(environment_label)
                     .child(icon("chevron-down", p.faint, 12.))
                     .dropdown_menu(move |mut menu, _, _| {
@@ -1232,7 +1236,7 @@ impl Workbench {
                     let latency = history::latency_label(entry);
                     list = list.child(
                         tree_row(("history", index), p, 0, false)
-                            .child(method_chip(method, p, 54.))
+                            .child(method_chip(method, p, 58.))
                             .child(div().flex_1().min_w_0().truncate().child(title.to_owned()))
                             .child(
                                 div()
@@ -1399,7 +1403,7 @@ impl Workbench {
                 tree_row(key, p, depth, selected)
                     .pl(px(2. + depth as f32 * 16.))
                     .child(drag_grip(p))
-                    .child(method_chip(method(node), p, 54.))
+                    .child(method_chip(method(node), p, 58.))
                     .child(
                         div()
                             .truncate()
@@ -1504,13 +1508,15 @@ impl Workbench {
                 _ => item
                     .rounded_t(px(p.appearance.tab_radius))
                     .when(selected, |item| {
-                        item.bg(p.selected).border_b_2().border_color(p.accent)
+                        // The active tab is a cut-out of the pane below it, so the
+                        // sheet and the work area read as one surface.
+                        item.bg(p.panel).border_b_2().border_color(p.accent)
                     }),
             };
             item = if env {
                 item.child(icon("globe", p.cyan, 14.))
             } else {
-                item.child(method_chip(method(tab), p, 48.))
+                item.child(method_chip(method(tab), p, 52.))
             };
             let entry = item
                 .child(
@@ -1598,7 +1604,8 @@ impl Workbench {
             .ghost()
             .w(px(104.))
             .h(px(command - 2.))
-            .text_size(px(12.))
+            .font_family(mono())
+            .text_size(px(11.5))
             .label(request_method.to_owned())
             .text_color(p.method(request_method))
             .child(icon("chevron-down", p.faint, 12.))
@@ -1623,10 +1630,10 @@ impl Workbench {
                     7.
                 }))
                 .px(px(14.))
-                .bg(match p.appearance {
-                    Appearance::Studio => p.side,
-                    Appearance::Ledger => p.panel,
-                    _ => p.raised,
+                .bg(if p.appearance == Appearance::Studio {
+                    p.side
+                } else {
+                    p.panel
                 }),
         )
         .child(
@@ -2162,17 +2169,29 @@ fn count(amount: usize, singular: &str) -> String {
     format!("{amount} {singular}{}", if amount == 1 { "" } else { "s" })
 }
 
+/// Method verb in a list row: a hue tick plus mono type. The colour alone is
+/// too quiet to scan, and a filled block would shout in every row — the tick
+/// carries the hue, the verb carries the word.
 fn method_chip(method: &str, p: &Palette, width: f32) -> Div {
+    let hue = p.method(method);
     div()
         .w(px(width))
         .flex_none()
-        .font_family(mono())
-        .text_size(px(10.5))
-        .font_weight(FontWeight::BOLD)
-        .whitespace_nowrap()
-        .overflow_hidden()
-        .text_color(p.method(method))
-        .child(method.to_owned())
+        .flex()
+        .items_center()
+        .gap(px(5.))
+        .child(div().w(px(3.)).h(px(9.)).flex_none().rounded(px(1.)).bg(hue))
+        .child(
+            div()
+                .min_w_0()
+                .font_family(mono())
+                .text_size(px(10.5))
+                .font_weight(FontWeight::BOLD)
+                .whitespace_nowrap()
+                .overflow_hidden()
+                .text_color(hue)
+                .child(method.to_owned()),
+        )
 }
 
 fn tree_row(id: impl Into<ElementId>, p: &Palette, depth: usize, selected: bool) -> Stateful<Div> {

@@ -14,6 +14,7 @@ node_modules/
 # and screenshots of it. Never commit them.
 .verify/workspace.*.json
 .verify/*.png
+.verify/preview/out/
 
 # Internal design notes reference private collections and the local
 # backup workflow. Remove this line to publish them after scrubbing.
